@@ -19,14 +19,20 @@ import { clearCatalogCache } from '../src/catalog.js';
 import { fastPathStatus, runPipeline } from '../src/pipeline.js';
 import {
   clearWeatherCache,
+  conditionPhrase,
   coordinatesFor,
   readWeatherQuestion,
+  reportFromHomeAssistant,
   requestedSummaryLanguage,
   resetWeatherAnswerRotation,
+  restOfDaySummary,
   summaryLanguage,
   unitsFor,
+  weekSummary,
   weatherAnswer,
+  weatherEnabled,
   weatherFor,
+  weatherProvider,
   type WeatherReport,
 } from '../src/weather.js';
 import type { OpenAITool } from '../src/types.js';
@@ -290,17 +296,22 @@ test('an unpinned natural answer moves on from one question to the next', () => 
 let stub: Server;
 let baseUrl = '';
 let requested: string[] = [];
-let responder: (url: string) => { status: number; body: string } = () => ({
+let responder: (url: string, body?: string) => { status: number; body: string } = () => ({
   status: 200,
   body: JSON.stringify(REPORT),
 });
 
 before(async () => {
   stub = createServer((request, response) => {
-    requested.push(request.url ?? '');
-    const { status, body } = responder(request.url ?? '');
-    response.writeHead(status, { 'content-type': 'application/json' });
-    response.end(body);
+    // The body is collected so a POST's payload can tell the responder what was asked.
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk) => chunks.push(chunk as Buffer));
+    request.on('end', () => {
+      requested.push(request.url ?? '');
+      const { status, body } = responder(request.url ?? '', Buffer.concat(chunks).toString('utf8'));
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(body);
+    });
   });
   await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
   const address = stub.address();
@@ -443,4 +454,211 @@ test('with no key configured nothing is fetched and the question is forwarded', 
   const result = await ask('what is the weather like?', {}, active);
   assert.equal(requested.length, 0, 'no request should have been made');
   assert.ok(!/forecast service/.test(result.entry.reason));
+});
+
+// --- the weather, in Home Assistant's words --------------------------------
+
+/**
+ * A Home Assistant weather entity, in the shapes its API returns: a state with its attributes,
+ * hourly forecasts for the rest of today and daily forecasts for the days ahead. The dates are
+ * fixed so the weekday names and the "until" hours are part of the pinned answer.
+ */
+const HA_STATE = {
+  entity_id: 'weather.home',
+  state: 'rainy',
+  attributes: { temperature: 6.5, apparent_temperature: 3.2, friendly_name: 'Home' },
+};
+
+const HA_HOURLY = [
+  {
+    datetime: '2026-12-07T13:00:00+00:00',
+    condition: 'rainy',
+    temperature: 6.1,
+    precipitation_probability: 70,
+  },
+  { datetime: '2026-12-07T14:00:00+00:00', condition: 'rainy', temperature: 6.0 },
+  { datetime: '2026-12-07T15:00:00+00:00', condition: 'cloudy', temperature: 6.2 },
+  { datetime: '2026-12-07T16:00:00+00:00', condition: 'cloudy', temperature: 5.9 },
+];
+
+const HA_DAILY = [
+  { datetime: '2026-12-08T07:00:00+00:00', condition: 'rainy', temperature: 9, templow: 4 },
+  { datetime: '2026-12-09T07:00:00+00:00', condition: 'snowy', temperature: 2, templow: -1 },
+];
+
+/** A config whose weather comes from Home Assistant, at the stub's address. */
+function haConfig(overrides: Partial<Config['weather']> = {}): Config {
+  const base = defaultConfig();
+  return {
+    ...base,
+    weather: {
+      ...base.weather,
+      provider: 'home_assistant',
+      entity: 'weather.home',
+      apiKey: '',
+      cacheMs: 600000,
+      ...overrides,
+    },
+    catalog: { ...base.catalog, haUrl: baseUrl, haToken: 'stub-token' },
+  };
+}
+
+/** The stub answers a weather entity the way Home Assistant does. */
+function haResponder(found: string = 'weather.home') {
+  return (url: string, body?: string): { status: number; body: string } => {
+    if (url === '/api/states') {
+      return { status: 200, body: JSON.stringify([{ entity_id: 'light.desk' }, { entity_id: found }]) };
+    }
+    if (url === `/api/states/${found}`) return { status: 200, body: JSON.stringify(HA_STATE) };
+    if (url === '/api/services/weather/get_forecasts?return_response') {
+      const type = (JSON.parse(body ?? '{}') as { type?: string }).type;
+      const forecast = type === 'daily' ? HA_DAILY : type === 'hourly' ? HA_HOURLY : [];
+      return { status: 200, body: JSON.stringify({ service_response: { [found]: { forecast } } }) };
+    }
+    return { status: 404, body: '{}' };
+  };
+}
+
+test('the source follows the settings, and a pinned choice is obeyed even when empty', () => {
+  const withConfig = (weather: Partial<Config['weather']>, catalog: Partial<Config['catalog']> = {}): Config => ({
+    ...defaultConfig(),
+    weather: { ...defaultConfig().weather, ...weather },
+    catalog: { ...defaultConfig().catalog, ...catalog },
+  });
+  const at = { haUrl: 'http://ha', haToken: 'token' };
+  assert.equal(weatherProvider(withConfig({ provider: 'home_assistant' }, at)), 'home_assistant');
+  // A house that chose Home Assistant does not fall back to posting its coordinates.
+  assert.equal(weatherProvider(withConfig({ provider: 'home_assistant', apiKey: 'old-key' })), null);
+  assert.equal(weatherProvider(withConfig({ provider: 'pirate', apiKey: 'k' })), 'pirate');
+  assert.equal(weatherProvider(withConfig({ provider: 'pirate', entity: 'weather.home' }, at)), null);
+  assert.equal(weatherProvider(withConfig({ entity: 'weather.home' }, at)), 'home_assistant');
+  assert.equal(weatherProvider(withConfig({ entity: 'weather.home', apiKey: 'k' }, at)), 'home_assistant');
+  // An unreachable Home Assistant is not a reason to stay silent when a key is configured.
+  assert.equal(weatherProvider(withConfig({ entity: 'weather.home', apiKey: 'k' })), 'pirate');
+  assert.equal(weatherProvider(withConfig({ apiKey: 'k' })), 'pirate');
+  assert.equal(weatherProvider(withConfig({})), null);
+  assert.ok(weatherEnabled(withConfig({ entity: 'weather.home' }, at)));
+  assert.equal(weatherEnabled(withConfig({})), false);
+});
+
+test('a condition code is said in the report language, and an unknown one is still said', () => {
+  assert.equal(conditionPhrase('rainy', 'en'), 'Rainy');
+  assert.equal(conditionPhrase('Partlycloudy', 'en'), 'Partly cloudy');
+  assert.equal(conditionPhrase('partly_cloudy', 'en'), 'Partly Cloudy', 'an unknown code is title-cased rather than dropped');
+  assert.equal(conditionPhrase('rainy', 'nl'), 'Regenachtig');
+  assert.equal(conditionPhrase('lightning-rainy', 'de'), 'Gewitter mit Regen');
+  assert.equal(conditionPhrase('rainy', 'xx'), 'Rainy', 'a language without wording keeps the English one');
+  assert.equal(conditionPhrase('unknown-storm', 'en'), 'Unknown-Storm');
+  assert.equal(conditionPhrase('', 'en'), '');
+});
+
+test('the rest of today is folded into the few stretches that matter', () => {
+  assert.equal(restOfDaySummary(HA_HOURLY, 'en'), 'Rainy until 14:00. Then cloudy.');
+  assert.equal(restOfDaySummary(HA_HOURLY.slice(0, 2), 'en'), 'Rainy.');
+  assert.equal(
+    restOfDaySummary([...HA_HOURLY, { datetime: '2026-12-08T01:00:00+00:00', condition: 'sunny' }], 'en'),
+    'Rainy until 14:00. Then cloudy.',
+    "tomorrow's hours never belong in today's answer",
+  );
+  assert.equal(restOfDaySummary(HA_HOURLY, 'de'), 'Regnerisch bis 14:00. Dann Bewölkt.');
+});
+
+test('the week is named by weekdays, in the report language', () => {
+  assert.equal(weekSummary(HA_DAILY, 'en'), 'Tuesday rainy, Wednesday snowy.');
+  assert.equal(weekSummary(HA_DAILY, 'de'), 'Dienstag Regnerisch, Mittwoch Schnee.');
+  const week = ['03', '04', '05', '06', '07', '08', '09'].map((day, index) => ({
+    datetime: `2026-12-${day}T07:00:00+00:00`,
+    condition: index % 2 ? 'sunny' : 'rainy',
+  }));
+  assert.equal(
+    weekSummary(week, 'en'),
+    'Thursday rainy, Friday sunny, Saturday rainy, Sunday sunny, Monday rainy.',
+    'five days are the most a spoken answer can hold',
+  );
+});
+
+test("the entity's state and forecasts become the same report the rest of the module reads", () => {
+  const report = reportFromHomeAssistant(HA_STATE, { daily: HA_DAILY, hourly: HA_HOURLY }, 'en');
+  assert.ok(report);
+  assert.deepEqual(report!.currently, { summary: 'Rainy', temperature: 6.5, apparentTemperature: 3.2 });
+  assert.equal(report!.hourly?.summary, 'Rainy until 14:00. Then cloudy.');
+  assert.equal(report!.hourly?.data?.[0]?.summary, 'Rainy, 70% chance');
+  assert.equal(report!.hourly?.data?.[1]?.summary, 'Rainy', 'a chance below a fifth is not worth saying');
+  assert.equal(report!.hourly?.data?.[2]?.summary, 'Cloudy');
+  assert.equal(report!.daily?.summary, 'Tuesday rainy, Wednesday snowy.');
+  assert.deepEqual(report!.daily?.data?.[1], { summary: 'Snowy', temperatureHigh: 2, temperatureLow: -1 });
+  assert.equal(
+    reportFromHomeAssistant({ state: '', attributes: null }, {}, 'en'),
+    null,
+    'an entity with nothing to say answers nothing, so the question is forwarded',
+  );
+});
+
+test('the entity is asked once and the report is reused', async () => {
+  clearWeatherCache();
+  requested = [];
+  responder = haResponder();
+  const config = haConfig();
+  const first = await weatherFor(config, { language: 'en-US' });
+  assert.ok(first);
+  assert.equal(first!.currently?.summary, 'Rainy');
+  assert.equal(first!.daily?.summary, 'Tuesday rainy, Wednesday snowy.');
+  const second = await weatherFor(config, { language: 'en-US' });
+  assert.equal(second, first, 'the same report should come back from the cache');
+  assert.equal(requested.length, 3, 'state, daily forecast, hourly forecast');
+  assert.deepEqual(requested, [
+    '/api/states/weather.home',
+    '/api/services/weather/get_forecasts?return_response',
+    '/api/services/weather/get_forecasts?return_response',
+  ]);
+});
+
+test('the entity is found when none is named, and the find is remembered', async () => {
+  clearWeatherCache();
+  requested = [];
+  responder = haResponder('weather.outside');
+  const config = haConfig({ entity: '' });
+  const report = await weatherFor(config, { language: 'en' });
+  assert.ok(report);
+  assert.equal(report!.currently?.summary, 'Rainy');
+  assert.equal(requested.length, 4, 'the lookup is one extra call');
+  assert.equal(requested[0], '/api/states');
+  const again = await weatherFor(config, { language: 'en' });
+  assert.equal(again, report);
+  assert.equal(requested.length, 4, 'the entity is not looked up twice');
+});
+
+test('a Home Assistant that answers an error forwards the question', async () => {
+  clearWeatherCache();
+  requested = [];
+  responder = () => ({ status: 401, body: '{}' });
+  assert.equal(await weatherFor(haConfig(), { language: 'en' }), null);
+});
+
+test('the pipeline answers a weather question from the entity, with no model call', async () => {
+  responder = haResponder();
+  const result = await ask('is it going to rain?', {}, haConfig());
+  assert.equal(result.route.plan.kind, 'text', JSON.stringify(result.route.gates));
+  if (result.route.plan.kind !== 'text') return;
+  assert.equal(result.route.plan.text, 'Rainy, 70% chance.');
+  assert.equal(result.entry.timings?.decideMs, 0);
+  assert.equal(result.entry.backend, 'off');
+  assert.match(result.entry.reason, /Home Assistant, no model call/);
+  assert.equal(result.entry.category, 'query');
+
+  const week = await ask('what is the weather this week?', {}, haConfig());
+  assert.equal(week.route.plan.kind, 'text');
+  if (week.route.plan.kind !== 'text') return;
+  assert.equal(week.route.plan.text, 'Tuesday rainy, Wednesday snowy.');
+});
+
+test('the entity is answered in the language the request asked for', () => {
+  // The reader decides what is a weather question in the user's words; the language of the
+  // answer is chosen from the request, and the wording follows it.
+  const report = reportFromHomeAssistant(HA_STATE, { hourly: HA_HOURLY, daily: HA_DAILY }, 'nl');
+  assert.ok(report);
+  assert.equal(report!.currently?.summary, 'Regenachtig');
+  assert.equal(report!.hourly?.summary, 'Regenachtig tot 14:00. Daarna bewolkt.');
+  assert.equal(report!.hourly?.data?.[0]?.summary, 'Regenachtig, 70% kans');
+  assert.equal(report!.daily?.summary, 'dinsdag regenachtig, woensdag sneeuw.');
 });

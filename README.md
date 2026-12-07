@@ -478,11 +478,26 @@ is "what time is it in Tokyo", which is forwarded, or a command that merely cont
 
 ### The weather
 
-"what's the weather like?" is answered by the forecast service itself, in the sentence it
-wrote: *"Light rain on Wednesday and Thursday, with highs dipping to 6 °C"*. The wording is
-the reason for the service — [Pirate Weather](https://pirateweather.net/) is Dark Sky–compatible
-and returns written summaries for every timescale — because a sentence assembled here from
-condition codes would read worse than the one the forecast service already wrote.
+"what's the weather like?" is answered with no model call, from one of two sources.
+
+**A Home Assistant weather entity** — `weather.home`, or whatever Met.no, OpenWeatherMap or a
+local station integration wrote. A house running Home Assistant already has the forecast, so
+no second account or key is needed: the entity's condition code and its daily and hourly
+forecast lists are assembled into the same kind of answer, in the language asked. The wording
+is built here from the condition code (Pirate Weather sends whole written sentences; an entity
+sends `rainy`, `partlycloudy`, `snowy`), so this source's summaries are plain but correct.
+
+**[Pirate Weather](https://pirateweather.net/)** — Dark Sky–compatible, returns written
+summaries for every timescale. The wording is the reason for the service, because a sentence
+assembled here from condition codes would read worse than the one the forecast service already
+wrote.
+
+Pick the source in **Settings → Weather → Where the forecast comes from** — *Automatic* (the
+default) reads the Home Assistant entity when one is named or when Home Assistant holds a
+`weather.*` entity and falls back to Pirate Weather when only a key is set; the other two pin
+one. Set `WEATHER_PROVIDER` to `auto`, `home_assistant` or `pirate` instead, and
+`WEATHER_ENTITY` to the entity. With the `home_assistant` provider and no entity named, the
+first `weather.*` entity the state machine holds is used.
 
 Which summary is spoken depends on what was asked:
 
@@ -497,7 +512,9 @@ Which summary is spoken depends on what was asked:
 | "what's the weather this week" | the week ahead |
 
 The summaries come back in the language the question was asked in (Pirate Weather writes them
-in fifty-odd languages), and the temperature sentence follows the same rule — a language with
+in fifty-odd languages; the Home Assistant source has condition wordings for English, Dutch,
+German, French, Spanish, Italian, Portuguese, Swedish and Danish, and the temperature sentence
+follows the same rule) — a language with
 no phrase here gets the summary alone rather than a sentence in the wrong language. Units come
 from the locale Home Assistant sends, or from the pinned choice in Settings → Weather.
 
@@ -534,11 +551,14 @@ The reader that recognises a weather question is English, so a non-English quest
 forwarded to your model unless **Settings → Weather → Language of the summaries** pins one, in
 which case every summary (and the sentence after it) comes back in that language.
 
-Set it up in **Settings → Weather**: paste the API key from
+Set it up in **Settings → Weather**. With a Home Assistant weather entity: name it in *Home
+Assistant weather entity* (or leave it empty and the first `weather.*` entity is used) —
+nothing else, no key. With Pirate Weather: paste the API key from
 [pirateweather.net](https://pirateweather.net/) (the free tier is 10,000 calls a month) and
 leave the coordinates empty — Home Assistant's own `zone.home` is used, so the forecast is for
-the right house without anyone typing a latitude. One forecast is reused for ten minutes, so
-two questions in a row cost one call. Or set `WEATHER_API_KEY` and skip the form.
+the right house without anyone typing a latitude. Either way one forecast is reused for ten
+minutes, so two questions in a row cost one read. Or set `WEATHER_ENTITY` (or
+`WEATHER_API_KEY`) and skip the form.
 
 What it deliberately does not do: **a question about another city** ("what's the weather in
 Amsterdam?"), **a question about a room or a device** ("is the bedroom warm?" — that is your
@@ -1320,7 +1340,9 @@ The backend-related variables are worth naming, because there is no default deci
 | `LISTENING_LOCAL` | `1` | `0` keeps the decision model's judgement but drops the local pattern reader for turns no model saw |
 | `LISTENING_CONFIDENCE` | `0.75` | how sure the judgement has to be before a turn is answered with silence |
 | `CLOCK_TIMEZONE` | *(empty)* | the IANA zone "what time is it?" is answered in; empty uses Home Assistant's own prompt clock, then the container's |
-| `WEATHER_API_KEY` | *(empty)* | a Pirate Weather key; empty switches the weather feature off entirely |
+| `WEATHER_PROVIDER` | `auto` | `auto` prefers the Home Assistant entity and falls back to Pirate Weather; `home_assistant` or `pirate` pin one |
+| `WEATHER_ENTITY` | *(empty)* | the Home Assistant weather entity to read; empty with the `home_assistant` provider uses the first `weather.*` entity |
+| `WEATHER_API_KEY` | *(empty)* | a Pirate Weather key; empty with no entity either switches the weather feature off entirely |
 | `WEATHER_LATITUDE` / `WEATHER_LONGITUDE` | *(empty)* | where the forecast is for; empty reads Home Assistant's `zone.home` |
 | `WEATHER_UNITS` | *(auto)* | `si`, `ca`, `uk` or `us`; `auto` follows the locale of each request |
 | `WEATHER_LANGUAGE` | *(empty)* | pin the language of the summaries; empty follows each request |

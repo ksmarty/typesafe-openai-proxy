@@ -19,7 +19,14 @@ import { musicPlan } from './music.js';
 import { reminderPlan } from './reminders.js';
 import { timerPlan } from './timers.js';
 import { clockNow, isTimeQuestion, spokenTime } from './clock.js';
-import { readWeatherQuestion, requestedSummaryLanguage, weatherAnswer, weatherFor } from './weather.js';
+import {
+  readWeatherQuestion,
+  requestedSummaryLanguage,
+  weatherAnswer,
+  weatherEnabled,
+  weatherFor,
+  weatherProvider,
+} from './weather.js';
 import { readSportsQuestion, sportsAnswer, sportsFor } from './sports.js';
 import { looksLikeChatter, looksLikeQuestion } from './chatter.js';
 import { cancelPlan } from './cancel.js';
@@ -386,12 +393,12 @@ export async function runPipeline(
       entry,
     };
   }
-  // The weather is not in the house and not in the catalog, so it comes from the forecast
-  // service the user configured (Pirate Weather by default). The answer is that service's own
-  // written summary — "light rain on Wednesday, with highs dipping to 6 °C" — in the language
-  // of the request, because a sentence assembled from condition codes reads worse than the one
-  // a forecast service already wrote. One request is shared by every question for ten minutes.
-  if (active.routing.enabled && active.weather.apiKey) {
+  // The weather is not in the house and not in the catalog, so it comes from a source the user
+  // configured: Home Assistant's own weather entity when one is named (or found), otherwise
+  // Pirate Weather, whose summary reads better than any sentence assembled from condition codes.
+  // Either way the answer is written in the language of the request, and one request is shared
+  // by every question for ten minutes.
+  if (active.routing.enabled && weatherEnabled(active)) {
     const question = readWeatherQuestion(utterance, houseNamesOf(catalog));
     if (question) {
       const report = await weatherFor(active, {
@@ -405,7 +412,8 @@ export async function runPipeline(
         ? weatherAnswer(report, { subject: question.subject, language: spokenLanguage, style: active.weather.style })
         : null;
       if (text) {
-        const reason = `weather: ${question.subject} — from the forecast service, no model call`;
+        const source = weatherProvider(active) === 'home_assistant' ? 'Home Assistant' : 'the forecast service';
+        const reason = `weather: ${question.subject} — from ${source}, no model call`;
         const entry: TraceEntry = {
           id: uid('trace'),
           at: startedAt,

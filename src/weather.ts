@@ -20,6 +20,14 @@
  * a language with no phrasing of its own gets the plain answer rather than a half-translated
  * sentence.
  *
+ * A house that already has a weather entity in Home Assistant — Met.no, OpenWeatherMap, a
+ * local station, a template — has the forecast without a second key, so that entity is the
+ * other source: its condition and its `weather.get_forecasts` entries are assembled here into
+ * the same kind of report, and everything downstream (subjects, styles, languages) is
+ * untouched. Assembling is more work than reading a written sentence, which is why Pirate
+ * Weather is still the richer source; the phrasing tables below only cover the languages the
+ * spoken styles cover, and anything else falls back to English rather than mixing two.
+ *
  * Everything here fails soft. A missing key, an unreachable service, a bad reply: the module
  * answers `null` and the caller forwards the request exactly as it did before the feature
  * existed. The weather must never be the reason a turn breaks.
@@ -27,7 +35,7 @@
 
 import { note } from './log.js';
 import type { Config } from './config.js';
-import { fetchWithTimeout, normalise } from './util.js';
+import { fetchWithTimeout, normalise, titleCase } from './util.js';
 
 /** The parts of the Pirate Weather reply this module reads. */
 export interface WeatherReport {
@@ -689,6 +697,7 @@ const inflight = new Map<string, Promise<WeatherReport | null>>();
 
 export function clearWeatherCache(): void {
   cache.clear();
+  weatherEntities.clear();
 }
 
 /** The units to ask in. `auto` reads the locale Home Assistant sent, then falls back to SI. */
@@ -712,6 +721,644 @@ export function coordinatesFor(
   return null;
 }
 
+// --- the Home Assistant source ---------------------------------------------
+
+/**
+ * One entry of a `weather.get_forecasts` reply.
+ *
+ * Home Assistant's forecast keys are the entity's own: `templow` rather than `temperatureLow`,
+ * `precipitation_probability` as a percentage, and `null` where a value is missing rather than
+ * leaving the key out. All of that is folded into a `WeatherReport` below.
+ */
+export interface HomeAssistantForecastEntry {
+  datetime?: string;
+  condition?: string;
+  temperature?: number | null;
+  templow?: number | null;
+  precipitation_probability?: number | null;
+}
+
+/** A weather entity's state: the condition, and the temperatures the entity reports. */
+export interface HomeAssistantWeatherState {
+  state?: string;
+  attributes?: {
+    temperature?: number | null;
+    apparent_temperature?: number | null;
+    friendly_name?: string;
+    [key: string]: unknown;
+  } | null;
+}
+
+/**
+ * Which source answers a weather question.
+ *
+ * `auto` follows what is configured: a named entity is a reason to read Home Assistant, and an
+ * API key without one is a reason to ask Pirate Weather. When both are configured the entity
+ * wins, because it is the house's own data. A pinned provider is obeyed even when that means
+ * the answer is `null` — a house that chose Home Assistant should not start posting its
+ * coordinates to a paid service because it also happens to have an old key lying about.
+ */
+export function weatherProvider(config: Config | undefined): 'pirate' | 'home_assistant' | null {
+  const weather = config?.weather;
+  if (!weather) return null;
+  const pinned = (weather.provider ?? 'auto').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const entity = (weather.entity ?? '').trim();
+  const reachable = Boolean(config?.catalog?.haUrl && config?.catalog?.haToken);
+  if (pinned === 'home_assistant') return reachable ? 'home_assistant' : null;
+  if (pinned === 'pirate') return weather.apiKey ? 'pirate' : null;
+  if (entity) return reachable ? 'home_assistant' : weather.apiKey ? 'pirate' : null;
+  return weather.apiKey ? 'pirate' : null;
+}
+
+/** Is any source configured well enough to answer a weather question? */
+export function weatherEnabled(config: Config | undefined): boolean {
+  return weatherProvider(config) !== null;
+}
+
+/**
+ * The condition codes Home Assistant uses, in the languages the spoken styles cover.
+ *
+ * A weather entity's state is a code (`partlycloudy`, `lightning-rainy`), and the forecast
+ * entries carry the same codes, so this table is the whole of the translation work. It is
+ * deliberately written the way a person describes the sky rather than the way a code is
+ * spelled: `rainy` is "Rainy", not "Rain", because it has to survive being said after
+ * "Right now it's" as well as standing alone as a one-word answer. A language without an entry
+ * falls back to English rather than to a half-translated sentence, and a code with no entry
+ * (a custom template entity can publish anything) is title-cased from the code itself.
+ */
+const HA_CONDITION: Record<string, Record<string, string>> = {
+  en: {
+    clear: 'Clear',
+    'clear-night': 'Clear',
+    cloudy: 'Cloudy',
+    exceptional: 'Exceptional weather',
+    fog: 'Foggy',
+    hail: 'Hail',
+    lightning: 'Thunder and lightning',
+    'lightning-rainy': 'Thunderstorms with rain',
+    partlycloudy: 'Partly cloudy',
+    pouring: 'Heavy rain',
+    rainy: 'Rainy',
+    snowy: 'Snowy',
+    'snowy-rainy': 'Sleet',
+    sunny: 'Sunny',
+    windy: 'Windy',
+    'windy-variant': 'Windy',
+  },
+  nl: {
+    clear: 'Helder',
+    'clear-night': 'Helder',
+    cloudy: 'Bewolkt',
+    exceptional: 'Uitzonderlijk weer',
+    fog: 'Mistig',
+    hail: 'Hagel',
+    lightning: 'Onweer',
+    'lightning-rainy': 'Onweer met regen',
+    partlycloudy: 'Half bewolkt',
+    pouring: 'Zware regen',
+    rainy: 'Regenachtig',
+    snowy: 'Sneeuw',
+    'snowy-rainy': 'Natte sneeuw',
+    sunny: 'Zonnig',
+    windy: 'Winderig',
+    'windy-variant': 'Winderig',
+  },
+  de: {
+    clear: 'Klar',
+    'clear-night': 'Klar',
+    cloudy: 'Bewölkt',
+    exceptional: 'Außergewöhnliches Wetter',
+    fog: 'Neblig',
+    hail: 'Hagel',
+    lightning: 'Gewitter',
+    'lightning-rainy': 'Gewitter mit Regen',
+    partlycloudy: 'Teilweise bewölkt',
+    pouring: 'Starkregen',
+    rainy: 'Regnerisch',
+    snowy: 'Schnee',
+    'snowy-rainy': 'Schneeregen',
+    sunny: 'Sonnig',
+    windy: 'Windig',
+    'windy-variant': 'Windig',
+  },
+  fr: {
+    clear: 'Ciel dégagé',
+    'clear-night': 'Ciel dégagé',
+    cloudy: 'Nuageux',
+    exceptional: 'Temps exceptionnel',
+    fog: 'Brouillard',
+    hail: 'Grêle',
+    lightning: 'Orage',
+    'lightning-rainy': 'Orages avec pluie',
+    partlycloudy: 'Partiellement nuageux',
+    pouring: 'Forte pluie',
+    rainy: 'Pluie',
+    snowy: 'Neige',
+    'snowy-rainy': 'Pluie et neige',
+    sunny: 'Ensoleillé',
+    windy: 'Venteux',
+    'windy-variant': 'Venteux',
+  },
+  es: {
+    clear: 'Despejado',
+    'clear-night': 'Despejado',
+    cloudy: 'Nublado',
+    exceptional: 'Tiempo excepcional',
+    fog: 'Niebla',
+    hail: 'Granizo',
+    lightning: 'Tormenta',
+    'lightning-rainy': 'Tormentas con lluvia',
+    partlycloudy: 'Parcialmente nublado',
+    pouring: 'Lluvia intensa',
+    rainy: 'Lluvia',
+    snowy: 'Nieve',
+    'snowy-rainy': 'Aguanieve',
+    sunny: 'Soleado',
+    windy: 'Ventoso',
+    'windy-variant': 'Ventoso',
+  },
+  it: {
+    clear: 'Sereno',
+    'clear-night': 'Sereno',
+    cloudy: 'Nuvoloso',
+    exceptional: 'Meteo eccezionale',
+    fog: 'Nebbia',
+    hail: 'Grandine',
+    lightning: 'Temporale',
+    'lightning-rainy': 'Temporali con pioggia',
+    partlycloudy: 'Parzialmente nuvoloso',
+    pouring: 'Pioggia intensa',
+    rainy: 'Pioggia',
+    snowy: 'Neve',
+    'snowy-rainy': 'Nevischio',
+    sunny: 'Soleggiato',
+    windy: 'Ventoso',
+    'windy-variant': 'Ventoso',
+  },
+  pt: {
+    clear: 'Céu limpo',
+    'clear-night': 'Céu limpo',
+    cloudy: 'Nublado',
+    exceptional: 'Tempo excecional',
+    fog: 'Nevoeiro',
+    hail: 'Granizo',
+    lightning: 'Trovoada',
+    'lightning-rainy': 'Trovoadas com chuva',
+    partlycloudy: 'Parcialmente nublado',
+    pouring: 'Chuva forte',
+    rainy: 'Chuva',
+    snowy: 'Neve',
+    'snowy-rainy': 'Chuva e neve',
+    sunny: 'Ensolarado',
+    windy: 'Ventoso',
+    'windy-variant': 'Ventoso',
+  },
+  sv: {
+    clear: 'Klart',
+    'clear-night': 'Klart',
+    cloudy: 'Molnigt',
+    exceptional: 'Exceptionellt väder',
+    fog: 'Dimma',
+    hail: 'Hagel',
+    lightning: 'Åska',
+    'lightning-rainy': 'Åska med regn',
+    partlycloudy: 'Delvis molnigt',
+    pouring: 'Kraftigt regn',
+    rainy: 'Regn',
+    snowy: 'Snö',
+    'snowy-rainy': 'Snöblandat regn',
+    sunny: 'Soligt',
+    windy: 'Blåsigt',
+    'windy-variant': 'Blåsigt',
+  },
+  da: {
+    clear: 'Klart',
+    'clear-night': 'Klart',
+    cloudy: 'Overskyet',
+    exceptional: 'Usædvanligt vejr',
+    fog: 'Tåge',
+    hail: 'Hagl',
+    lightning: 'Torden',
+    'lightning-rainy': 'Torden med regn',
+    partlycloudy: 'Delvist overskyet',
+    pouring: 'Kraftig regn',
+    rainy: 'Regn',
+    snowy: 'Sne',
+    'snowy-rainy': 'Slud',
+    sunny: 'Solrigt',
+    windy: 'Blæsende',
+    'windy-variant': 'Blæsende',
+  },
+};
+
+/** A condition code, said in the given language. */
+export function conditionPhrase(condition: string | undefined, language: string): string {
+  const code = (condition ?? '').trim().toLowerCase().replace(/\s+/g, '_');
+  if (!code) return '';
+  const table = HA_CONDITION[language] ?? HA_CONDITION.en ?? {};
+  return table[code] ?? HA_CONDITION.en?.[code] ?? titleCase(code.replace(/_/g, ' '));
+}
+
+/** Conditions where a chance of precipitation says something. Sun does not have one. */
+const WET_CONDITIONS = new Set(['rainy', 'pouring', 'snowy', 'snowy-rainy', 'hail', 'lightning-rainy']);
+
+/** "70% chance", said the several ways. Only the separator and the word differ. */
+const CHANCE_PHRASE: Record<string, string> = {
+  en: '{pct}% chance',
+  nl: '{pct}% kans',
+  de: '{pct} % Wahrscheinlichkeit',
+  fr: '{pct} % de risque',
+  es: '{pct} % de probabilidad',
+  it: '{pct}% di probabilità',
+  pt: '{pct}% de probabilidade',
+  sv: '{pct} % chans',
+  da: '{pct} % chance',
+};
+
+/** The words a stretch of hours needs to say when it ends and what follows it. */
+const UNTIL_WORD: Record<string, string> = {
+  en: 'until',
+  nl: 'tot',
+  de: 'bis',
+  fr: "jusqu'à",
+  es: 'hasta',
+  it: 'fino alle',
+  pt: 'até',
+  sv: 'till',
+  da: 'indtil',
+};
+
+/** The word that opens every stretch after the first one. */
+const AFTERWARDS_WORD: Record<string, string> = {
+  en: 'Then',
+  nl: 'Daarna',
+  de: 'Dann',
+  fr: 'Puis',
+  es: 'Luego',
+  it: 'Poi',
+  pt: 'Depois',
+  sv: 'Sedan',
+  da: 'Derefter',
+};
+
+/**
+ * The chance of precipitation, when the entry carries one and the sky makes it worth saying.
+ *
+ * Home Assistant reports it for every hour, including the dry ones, and a "0% chance of rain"
+ * after a heavy shower is noise.
+ */
+function withChance(phrase: string, entry: HomeAssistantForecastEntry, language: string): string {
+  const chance = Math.round(Number(entry.precipitation_probability));
+  const condition = (entry.condition ?? '').trim().toLowerCase();
+  if (!phrase || !WET_CONDITIONS.has(condition)) return phrase;
+  if (!Number.isFinite(chance) || chance < 20) return phrase;
+  const template = CHANCE_PHRASE[language] ?? CHANCE_PHRASE.en ?? '{pct}% chance';
+  return `${phrase}, ${fill(template, { pct: String(Math.min(100, chance)) })}`;
+}
+
+/**
+ * The languages whose weekday names come from the runtime, cached because formatting a date
+ * is not free and the names never change. A language the runtime does not know keeps its
+ * phrase from the table above but gets English weekday names, which is still better than
+ * dropping the day.
+ */
+const LOCALES = new Map<string, string>();
+
+function localeFor(language: string): string {
+  const cached = LOCALES.get(language);
+  if (cached) return cached;
+  let resolved = 'en';
+  try {
+    if (new Intl.DateTimeFormat(language).resolvedOptions().locale.startsWith(language)) {
+      resolved = language;
+    }
+  } catch {
+    // An unknown language tag: English names.
+  }
+  LOCALES.set(language, resolved);
+  return resolved;
+}
+
+/** The weekday an entry falls on, in the report's language. */
+function weekdayOf(datetime: string | undefined, language: string): string {
+  const date = typeof datetime === 'string' ? datetime.slice(0, 10) : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+  try {
+    // Midday rather than midnight, so no time zone shift can walk the name into the day before.
+    return new Intl.DateTimeFormat(localeFor(language), { weekday: 'long', timeZone: 'UTC' }).format(
+      new Date(`${date}T12:00:00Z`),
+    );
+  } catch {
+    return '';
+  }
+}
+
+/** The clock time of an entry, as Home Assistant wrote it: `13:00`. */
+function clockOf(datetime: string | undefined): string {
+  if (typeof datetime !== 'string') return '';
+  const match = /T(\d{2}:\d{2})/.exec(datetime);
+  return match?.[1] ?? '';
+}
+
+/** The day an entry belongs to. */
+function dayOf(datetime: string | undefined): string {
+  return typeof datetime === 'string' ? datetime.slice(0, 10) : '';
+}
+
+/**
+ * The rest of today, hour by hour, folded into the fewest words that still say what happens.
+ *
+ * Consecutive hours with the same condition become one stretch, and a stretch is named by the
+ * hour it ends at, because that is when the answer changes: "Rainy until 16:00. Then cloudy."
+ * One stretch says only the condition — "Rainy." — which is all there is to say.
+ */
+export function restOfDaySummary(hours: HomeAssistantForecastEntry[], language: string): string {
+  const today = dayOf(hours[0]?.datetime);
+  const stretches: { condition: string; end: string }[] = [];
+  for (const entry of hours) {
+    if (today && dayOf(entry?.datetime) !== today) continue;
+    const condition = (entry?.condition ?? '').trim().toLowerCase();
+    if (!condition) continue;
+    const last = stretches[stretches.length - 1];
+    if (last && last.condition === condition) {
+      last.end = clockOf(entry.datetime) || last.end;
+      continue;
+    }
+    stretches.push({ condition, end: clockOf(entry?.datetime) });
+    // A whole day of hourly entries is more than a sentence can hold.
+    if (stretches.length > 6) break;
+  }
+  if (!stretches.length) return '';
+
+  const until = UNTIL_WORD[language] ?? UNTIL_WORD.en ?? 'until';
+  const afterwards = AFTERWARDS_WORD[language] ?? AFTERWARDS_WORD.en ?? 'Then';
+  const parts = stretches.map((stretch, index) => {
+    const phrase = conditionPhrase(stretch.condition, language);
+    // German capitalises its nouns, so only there does a phrase keep its capital mid-sentence.
+    const words = index === 0 || language === 'de' ? phrase : lowerFirst(phrase);
+    const end = index < stretches.length - 1 && stretch.end ? ` ${until} ${stretch.end}` : '';
+    return index === 0 ? `${words}${end}` : `${afterwards} ${words}${end}`;
+  });
+  return sentence(parts.join('. '));
+}
+
+/**
+ * The week ahead, as a list of days: "Tuesday cloudy, Wednesday rainy, Thursday sunny."
+ *
+ * Days are named by their weekday, which is what a person means by "the week", and the list
+ * stops at five: a forecast read out to its tenth day is not an answer to a question.
+ */
+export function weekSummary(days: HomeAssistantForecastEntry[], language: string): string {
+  const said = days
+    .filter((entry) => typeof entry?.condition === 'string' && entry.condition)
+    .slice(0, 5)
+    .map((entry) => {
+      const phrase = conditionPhrase(entry.condition, language);
+      const words = language === 'de' ? phrase : lowerFirst(phrase);
+      const weekday = weekdayOf(entry.datetime, language);
+      return weekday ? `${weekday} ${words}` : words;
+    })
+    .filter(Boolean);
+  return sentence(said.join(', '));
+}
+
+/** One hour, saying its chance of precipitation when that is the interesting part. */
+function hourPhrase(entry: HomeAssistantForecastEntry, language: string): string {
+  return withChance(conditionPhrase(entry.condition, language), entry, language);
+}
+
+/** A temperature the entity reports, treating Home Assistant's `null` as "not reported". */
+function reportedNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * A Home Assistant weather entity, assembled into the report the rest of this module reads.
+ *
+ * The condition becomes the summary of "now"; each daily forecast entry becomes a day with its
+ * high and low; the hourly entries become the rest of today, and their first hour is what
+ * "the next hour" means. Nothing downstream knows the difference — an answer built from these
+ * pieces is composed by exactly the same code that composes one from a written summary.
+ *
+ * Returns null when the entity has nothing to say at all, so the caller forwards rather than
+ * answering "the weather is unknown".
+ */
+export function reportFromHomeAssistant(
+  state: HomeAssistantWeatherState | null,
+  forecasts: { daily?: HomeAssistantForecastEntry[]; hourly?: HomeAssistantForecastEntry[] },
+  language: string,
+): WeatherReport | null {
+  const code = summaryLanguage(language);
+  const attributes = state?.attributes ?? {};
+  const condition = typeof state?.state === 'string' ? state.state : '';
+  const temperature = reportedNumber(attributes.temperature);
+  const feels = reportedNumber(attributes.apparent_temperature);
+
+  const currently: WeatherReport['currently'] = {};
+  const nowPhrase = conditionPhrase(condition, code);
+  if (nowPhrase) currently.summary = nowPhrase;
+  if (temperature !== undefined) currently.temperature = temperature;
+  if (feels !== undefined) currently.apparentTemperature = feels;
+
+  const days = (forecasts.daily ?? []).filter((entry) => typeof entry?.condition === 'string' && entry.condition);
+  const hours = (forecasts.hourly ?? []).filter((entry) => typeof entry?.condition === 'string' && entry.condition);
+
+  const report: WeatherReport = {};
+  if (currently.summary || currently.temperature !== undefined) report.currently = currently;
+  if (hours.length) {
+    report.hourly = {
+      summary: restOfDaySummary(hours, code) || undefined,
+      data: hours.slice(0, 24).map((entry) => ({
+        summary: hourPhrase(entry, code) || undefined,
+        temperature: reportedNumber(entry.temperature),
+      })),
+    };
+  }
+  if (days.length) {
+    report.daily = {
+      summary: weekSummary(days, code) || undefined,
+      data: days.slice(0, 7).map((entry) => ({
+        summary: conditionPhrase(entry.condition, code) || undefined,
+        temperatureHigh: reportedNumber(entry.temperature),
+        temperatureLow: reportedNumber(entry.templow),
+      })),
+    };
+  }
+  return report.currently || report.hourly || report.daily ? report : null;
+}
+
+/** Where Home Assistant is, without a trailing slash. */
+function haBase(config: Config): string {
+  return (config.catalog?.haUrl ?? '').replace(/\/+$/, '');
+}
+
+/**
+ * One authenticated call to Home Assistant.
+ *
+ * The token travels in the header and nowhere else, and every failure is a `null` with a line
+ * in the log ring naming what was tried — never the token, and never the response body, which
+ * can quote the whole state machine.
+ */
+async function haJson(
+  config: Config,
+  path: string,
+  timeoutMs: number,
+  init: { method?: string; body?: unknown } = {},
+): Promise<unknown> {
+  const base = haBase(config);
+  const token = config.catalog?.haToken ?? '';
+  if (!base || !token) return null;
+  const where = path.split('?')[0] ?? path;
+  try {
+    const hasBody = init.body !== undefined;
+    const response = await fetchWithTimeout(
+      `${base}${path}`,
+      {
+        method: init.method ?? 'GET',
+        headers: hasBody
+          ? { authorization: `Bearer ${token}`, accept: 'application/json', 'content-type': 'application/json' }
+          : { authorization: `Bearer ${token}`, accept: 'application/json' },
+        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      },
+      timeoutMs,
+    );
+    if (!response.ok) {
+      note(`weather: Home Assistant answered HTTP ${response.status} for ${where} — forwarding weather questions instead`);
+      return null;
+    }
+    return await response.json();
+  } catch (error: unknown) {
+    note(
+      `weather: Home Assistant could not be reached for ${where} (${error instanceof Error ? error.message : String(error)})`,
+    );
+    return null;
+  }
+}
+
+/** The `weather.*` entity to read, remembered per Home Assistant. */
+const weatherEntities = new Map<string, string | null>();
+
+/**
+ * Which weather entity to ask.
+ *
+ * A named entity is used as written. Without one, the state machine is searched for the first
+ * `weather.*` entity — one call, and the answer is remembered, because a house has the same
+ * weather entity until somebody adds another. A lookup that failed is not remembered, so a
+ * Home Assistant that was restarting is asked again next time rather than silenced for good.
+ */
+async function homeAssistantEntity(config: Config, timeoutMs: number): Promise<string | null> {
+  const named = (config.weather?.entity ?? '').trim();
+  if (named) return named;
+  const base = haBase(config);
+  if (weatherEntities.has(base)) return weatherEntities.get(base) ?? null;
+  const states = await haJson(config, '/api/states', timeoutMs);
+  if (!Array.isArray(states)) return null;
+  const found = states.find(
+    (entry: unknown): entry is { entity_id: string } =>
+      typeof (entry as { entity_id?: unknown } | null)?.entity_id === 'string' &&
+      (entry as { entity_id: string }).entity_id.startsWith('weather.'),
+  );
+  const entity = found?.entity_id ?? null;
+  if (!entity) note('weather: no weather.* entity in Home Assistant — forwarding weather questions instead');
+  weatherEntities.set(base, entity);
+  return entity;
+}
+
+/**
+ * The forecast Home Assistant keeps for an entity.
+ *
+ * `weather.get_forecasts` is an action rather than an attribute, so it is posted with
+ * `return_response` and the answer arrives under `service_response`, keyed by entity. The
+ * forecast type is `daily` or `hourly`; anything the entity cannot forecast comes back empty.
+ */
+async function homeAssistantForecast(
+  config: Config,
+  entity: string,
+  type: 'daily' | 'hourly',
+  timeoutMs: number,
+): Promise<HomeAssistantForecastEntry[]> {
+  const payload = await haJson(config, '/api/services/weather/get_forecasts?return_response', timeoutMs, {
+    method: 'POST',
+    body: { entity_id: entity, type },
+  });
+  const service = (payload as { service_response?: Record<string, unknown> } | null)?.service_response;
+  const first =
+    service && typeof service === 'object' ? (service[entity] ?? Object.values(service)[0]) : undefined;
+  const forecast = (first as { forecast?: unknown } | undefined)?.forecast;
+  return Array.isArray(forecast) ? (forecast as HomeAssistantForecastEntry[]) : [];
+}
+
+/**
+ * The weather from Home Assistant, cached and de-duplicated like the service's answer.
+ *
+ * Three calls at most — discover the entity, read its state, read its forecasts — and the
+ * whole report is cached under the same ten-minute rule. A failure anywhere is `null`, so the
+ * question goes to the decision model as it did before this source existed.
+ */
+export async function homeAssistantWeatherFor(
+  config: Config,
+  options: { language?: string } = {},
+): Promise<WeatherReport | null> {
+  const weather = config.weather;
+  const base = haBase(config);
+  if (!base || !config.catalog?.haToken) return null;
+
+  const language = requestedSummaryLanguage(weather, options.language);
+  const named = (weather?.entity ?? '').trim();
+  const key = `home_assistant|${base}|${named || '*'}|${language}`;
+
+  const cacheMs = Number.isFinite(weather?.cacheMs) && (weather?.cacheMs ?? 0) > 0 ? weather!.cacheMs : DEFAULT_CACHE_MS;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < cacheMs) return hit.report;
+
+  const running = inflight.get(key);
+  if (running) return running;
+
+  const timeoutMs =
+    Number.isFinite(weather?.timeoutMs) && (weather?.timeoutMs ?? 0) > 0 ? weather!.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const request = (async (): Promise<WeatherReport | null> => {
+    try {
+      const entity = await homeAssistantEntity(config, timeoutMs);
+      if (!entity) return null;
+      const [state, daily, hourly] = await Promise.all([
+        haJson(config, `/api/states/${encodeURIComponent(entity)}`, timeoutMs),
+        homeAssistantForecast(config, entity, 'daily', timeoutMs),
+        homeAssistantForecast(config, entity, 'hourly', timeoutMs),
+      ]);
+      const report = reportFromHomeAssistant(state as HomeAssistantWeatherState | null, { daily, hourly }, language);
+      if (!report) {
+        note(`weather: Home Assistant's ${entity} reports nothing this module can say — forwarding weather questions instead`);
+        return null;
+      }
+      cache.set(key, { at: Date.now(), report });
+      return report;
+    } finally {
+      inflight.delete(key);
+    }
+  })();
+
+  inflight.set(key, request);
+  return request;
+}
+
+// --- the forecast service --------------------------------------------------
+
+/**
+ * The forecast for this house, from whichever source the settings point at.
+ *
+ * From here down the answer is the same kind of report either way, so the caller does not
+ * care which one produced it and the subjects, styles and languages keep working unchanged.
+ */
+export async function weatherFor(
+  config: Config,
+  options: { language?: string; zoneHome?: { latitude: number; longitude: number } | null } = {},
+): Promise<WeatherReport | null> {
+  const source = weatherProvider(config);
+  if (source === 'home_assistant') return homeAssistantWeatherFor(config, options);
+  if (source === 'pirate') return pirateWeatherFor(config, options);
+  return null;
+}
+
 /**
  * The forecast for this house, cached and de-duplicated.
  *
@@ -719,7 +1366,7 @@ export function coordinatesFor(
  * service. Every failure — no key, no coordinates, a 401, a timeout, unreadable JSON — is
  * `null` with a line in the log ring, never a thrown error inside a turn.
  */
-export async function weatherFor(
+async function pirateWeatherFor(
   config: Config,
   options: { language?: string; zoneHome?: { latitude: number; longitude: number } | null } = {},
 ): Promise<WeatherReport | null> {

@@ -147,16 +147,33 @@ export interface Config {
     timezone: string;
   };
   /**
-   * The weather, answered from a forecast service.
+   * The weather, answered from a forecast service or from a Home Assistant weather entity.
    *
    * Pirate Weather is Dark Sky–compatible, so its reply carries written summaries — "Light
    * rain on Wednesday, with highs dipping to 6 °C" — and those sentences are what is spoken.
    * That is the whole reason for the service: the wording is already good, and owning it by
-   * assembling condition codes would produce a worse sentence. Nothing is fetched until an
-   * API key is here, and a question the reader does not understand is forwarded as before.
+   * assembling condition codes would produce a worse sentence.
+   *
+   * A house with a Home Assistant weather entity (Met.no, OpenWeatherMap, a local station, a
+   * template) already has the forecast without a second key, so that entity is an alternative
+   * source rather than a replacement: its condition and forecast entries are assembled into
+   * the same kind of report, and everything after that — subjects, styles, languages — is
+   * unchanged. Nothing is fetched until one of the two sources is configured, and a question
+   * the reader does not understand is forwarded as before.
    */
   weather: {
-    /** The Pirate Weather key. Empty switches the whole feature off. */
+    /**
+     * Which source answers. `auto` reads the Home Assistant entity when one is named and
+     * falls back to Pirate Weather when only an API key is set; `pirate` and
+     * `home_assistant` pin one of them.
+     */
+    provider: 'auto' | 'pirate' | 'home_assistant';
+    /**
+     * The Home Assistant weather entity, `weather.home`. Empty with the `home_assistant`
+     * provider reads the first `weather.*` entity the state machine holds.
+     */
+    entity: string;
+    /** The Pirate Weather key. Empty switches the Pirate Weather source off. */
     apiKey: string;
     /** Where the forecast is for. Both empty means Home Assistant's own `zone.home`, when a token is set. */
     latitude: number;
@@ -518,6 +535,8 @@ export function defaultConfig(): Config {
     routing: { enabled: true, thresholds: { ...DEFAULT_THRESHOLDS }, traceLimit: 50 },
     clock: { timezone: '' },
     weather: {
+      provider: 'auto',
+      entity: '',
       apiKey: '',
       latitude: 0,
       longitude: 0,
@@ -642,6 +661,14 @@ function applyEnv(config: Config): void {
   if (env.HA_TOKEN) config.catalog.haToken = env.HA_TOKEN;
   if (env.CLOCK_TIMEZONE) config.clock.timezone = env.CLOCK_TIMEZONE;
   if (env.WEATHER_API_KEY) config.weather.apiKey = env.WEATHER_API_KEY;
+  if (
+    env.WEATHER_PROVIDER === 'auto' ||
+    env.WEATHER_PROVIDER === 'pirate' ||
+    env.WEATHER_PROVIDER === 'home_assistant'
+  ) {
+    config.weather.provider = env.WEATHER_PROVIDER;
+  }
+  if (env.WEATHER_ENTITY) config.weather.entity = env.WEATHER_ENTITY;
   if (env.WEATHER_LATITUDE !== undefined && env.WEATHER_LATITUDE !== '') {
     const latitude = Number(env.WEATHER_LATITUDE);
     if (Number.isFinite(latitude)) config.weather.latitude = latitude;

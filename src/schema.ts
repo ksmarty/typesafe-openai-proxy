@@ -572,13 +572,31 @@ export function settingsGroups(): SettingsGroup[] {
       id: 'weather',
       title: 'Weather',
       description:
-        'Weather questions are answered in the forecast service’s own words, in the language asked, with no model call.',
+        'Weather questions are answered with no model call: from a Home Assistant weather entity when you have one, or from Pirate Weather’s own written summaries.',
       fields: [
+        {
+          key: 'weather.provider',
+          label: 'Where the forecast comes from',
+          type: 'select',
+          options: [
+            { value: 'auto', label: 'Automatic — the Home Assistant entity if one is set, else Pirate Weather' },
+            { value: 'home_assistant', label: 'Home Assistant weather entity' },
+            { value: 'pirate', label: 'Pirate Weather' },
+          ],
+          help: 'Home Assistant needs no second key: the entity already holds the forecast your integration fetches. Pirate Weather reads better, because it sends whole sentences rather than condition codes.',
+        },
+        {
+          key: 'weather.entity',
+          label: 'Home Assistant weather entity',
+          type: 'text',
+          placeholder: 'weather.home',
+          help: 'The entity to read, such as weather.home or weather.openweathermap. Leave it empty to use the first weather.* entity Home Assistant holds.',
+        },
         {
           key: 'weather.apiKey',
           label: 'Pirate Weather API key',
           type: 'password',
-          help: 'From pirateweather.net — the free tier covers 10,000 calls a month, and one forecast is reused for ten minutes.',
+          help: 'From pirateweather.net — the free tier covers 10,000 calls a month, and one forecast is reused for ten minutes. Not needed when a Home Assistant entity answers.',
         },
         {
           key: 'weather.latitude',
