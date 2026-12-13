@@ -603,6 +603,15 @@ const OUTSIDE = /\b(outside|out there|outdoors|out of doors|out)\b/;
 /** A question, as opposed to a statement that happens to mention the weather. */
 const ASKING = /\?\s*$|^\s*(what|whats|how|is|are|was|were|will|would|do|does|did|any|when)\b/i;
 
+/**
+ * Where one thing said ends and the next begins.
+ *
+ * "And her hair, but there's no snow, so is it dandruff?" ends in a question and mentions snow,
+ * and the question is about dandruff: only the clause a weather word sits in can be the question
+ * being asked, so a weather word mentioned in passing cannot carry a sentence into the reader.
+ */
+const CLAUSE_SEAM = /,|;|(?:\s+|^)(?:but|so|and|because|though|although|plus|then)\s+/i;
+
 /** A command: "set the thermostat to 21" is not a question about the weather. */
 const COMMAND = /^(set|start|stop|turn|switch|open|close|lock|unlock|add|remind|play|pause|make|put|dim|brighten|increase|decrease|raise|lower)\b/;
 
@@ -651,10 +660,21 @@ export function readWeatherQuestion(text: string, houseNames: string[] = []): We
   const spoken = normalise(raw);
   if (!spoken) return null;
   if (COMMAND.test(spoken)) return null;
-  if (!ASKING.test(raw)) return null;
 
-  const aboutWeather = WEATHER_WORD.test(spoken);
-  const aboutTemperature = TEMPERATURE_WORD.test(spoken);
+  // The weather has to be what the sentence asks about, in the same clause as the asking:
+  // "there's no snow, so is it dandruff?" mentions snow and asks about dandruff. The clause is
+  // cut from the sentence as it was said, because the question mark is part of what makes it a
+  // question.
+  const asking = raw
+    .split(CLAUSE_SEAM)
+    .map((clause) => clause.trim())
+    .filter(Boolean)
+    .map((clause) => ({ raw: clause, value: normalise(clause) }))
+    .find((clause) => ASKING.test(clause.raw) && (WEATHER_WORD.test(clause.value) || TEMPERATURE_WORD.test(clause.value)));
+  if (!asking) return null;
+
+  const aboutWeather = WEATHER_WORD.test(asking.value);
+  const aboutTemperature = TEMPERATURE_WORD.test(asking.value);
   if (!aboutWeather && !aboutTemperature) return null;
   // A bare "what's the temperature" is a question about the house, not the sky: Home Assistant
   // has a climate intent for that. Only "outside" makes it the weather.

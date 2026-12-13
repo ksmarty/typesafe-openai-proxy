@@ -518,6 +518,13 @@ Which summary is spoken depends on what was asked:
 | "what about the rest of the day" | the rest of the day |
 | "what's the weather this week" | the week ahead |
 
+The reader that decides a sentence is a weather question is deliberately narrow, because a
+weather word on its own is not a question. It has to be asking, the asking has to sit in the
+clause the weather word sits in, nothing in the house may be named, and no other city may be —
+"is the bedroom warm" is about the bedroom, "it's sunny outside" is a remark, and "there's no
+snow, so is it dandruff?" mentions snow and asks about dandruff, so all three take the normal
+path and are answered by the decision model.
+
 The summaries come back in the language the question was asked in (Pirate Weather writes them
 in fifty-odd languages; the Home Assistant source has condition wordings for English, Dutch,
 German, French, Spanish, Italian, Portuguese, Swedish and Danish, and the temperature sentence

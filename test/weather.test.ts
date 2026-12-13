@@ -78,6 +78,10 @@ test('a question about the weather outside is read as one', () => {
     ['what is the weather like this afternoon?', 'rest_of_day'],
     ['is it windy outside?', 'now'],
     ['is it cold outside?', 'now'],
+    ['rain tomorrow?', 'tomorrow'],
+    ['so is it going to rain?', 'next_hour'],
+    ['do you think it will snow tomorrow?', 'tomorrow'],
+    ['how is it outside, rain or snow?', 'now'],
   ];
   for (const [text, subject] of expected) {
     const read = readWeatherQuestion(text);
@@ -101,6 +105,10 @@ test('a sentence that is about the house, a command or another city is not', () 
     'is it raining in Paris?',
     'the weather was lovely yesterday',
     'what is the temperature?',
+    // A weather word mentioned on the way to a different question is not the question.
+    "and her hair, but there's no snow, so is it dandruff?",
+    'my hair looks like snow, is it dandruff?',
+    'the snow was awful yesterday, was it not?',
   ]) {
     assert.equal(readWeatherQuestion(text, house), null, `"${text}" should not be read as a weather question`);
   }
@@ -415,6 +423,21 @@ test('a weather question is answered even with no decision backend, which is the
   if (result.route.plan.kind !== 'text') return;
   assert.match(result.route.plan.text, /Light Rain/);
   assert.equal(fastPathStatus(off).ready, false, 'the fast path is off, yet the weather is answered');
+});
+
+test('a remark that mentions the weather and ends in a question is not a weather question', async () => {
+  responder = haResponder();
+  // From a real house: the sentence mentions snow, ends in a question, and the question is about
+  // dandruff. Answering it with the outside temperature is worse than not understanding it.
+  const result = await ask("And her hair, but there's no snow, so is it dandruff?", {}, haConfig());
+  assert.ok(!/\bweather:/.test(result.entry.reason), `answered from the weather: ${result.entry.reason}`);
+  assert.ok(!/Home Assistant, no model call/.test(result.entry.reason), result.entry.reason);
+  if (result.route.plan.kind === 'text') assert.ok(!/chance|degrees|°/.test(result.route.plan.text), result.route.plan.text);
+
+  // The weather clause carried by its own question still answers.
+  const real = await ask('so is it going to rain?', {}, haConfig());
+  assert.equal(real.route.plan.kind, 'text', JSON.stringify(real.route.gates));
+  assert.match(real.entry.reason, /weather: next_hour/);
 });
 
 test('a question about the house is left to the decision model', async () => {
