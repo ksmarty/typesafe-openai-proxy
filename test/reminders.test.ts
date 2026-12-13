@@ -143,6 +143,14 @@ test('"remind me to … at 7 am" is a daily reminder at that time', async () => 
     title: 'water the plants',
     time: '07:00',
   });
+  // The time may also come first: "remind me at 9pm to buy travel insurance" is the same
+  // sentence as "… to buy travel insurance at 9pm", and used to be forwarded for the order.
+  assert.deepEqual((await plan('remind me at 9pm to buy travel insurance')).args, {
+    title: 'buy travel insurance',
+    time: '21:00',
+  });
+  // Only a clock reading starts a reminder that way: "at home" is a place, not a time.
+  assert.equal(reminderPlan({ utterance: 'remind me at home to check the mail', inventory: inventoryFor(reminderTools()), config: config() }), null);
 });
 
 test('a place makes it an enter or a leave reminder', async () => {

@@ -223,10 +223,21 @@ export function extractListItem(text: string): string | undefined {
     /^\s*(?:add|put|append)\s+(.+?)\s+(?:to|on)\s+(?:the\s+)?[\w\s]*list\b/i,
     /^\s*(?:mark|check|tick)\s+(.+?)\s+(?:as\s+)?(?:done|off|complete|bought)\b/i,
     /^\s*(?:remove|delete|take)\s+(.+?)\s+(?:from|off)\s+(?:the\s+)?[\w\s]*list\b/i,
+    // The verb dropped by speech recognition: "face shield to my shopping list" is the same
+    // command as "add face shield to my shopping list". Only a list action ever reads `item`,
+    // so a loose reading here cannot turn into a call on anything else.
+    /^\s*(.+?)\s+(?:to|on|onto)\s+(?:the\s+|my\s+|our\s+|a\s+)?[\w\s]*list\b/i,
   ];
-  for (const pattern of patterns) {
+  for (const [index, pattern] of patterns.entries()) {
     const match = text.match(pattern);
-    if (match?.[1]) return match[1].trim();
+    if (!match?.[1]) continue;
+    const item = match[1].trim();
+    // "what is on my shopping list" is a question wearing the same shape; a question opening
+    // is never the item.
+    if (index === patterns.length - 1 && /^(?:what|which|who|where|when|why|how|is|are|was|were|do|does|did|can|could|would|will|should)\b/i.test(item)) {
+      continue;
+    }
+    return item;
   }
   return undefined;
 }

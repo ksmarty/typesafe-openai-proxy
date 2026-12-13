@@ -548,7 +548,17 @@ function planCommand(ctx: RouteContext, gates: Gate[]): RouteResult {
       return forward('no confident reading of how wide the request is', gates, { category: 'command' });
     }
   }
-  if (scope === 'not_a_target') return forward('nothing in the home is targeted', gates, { category: 'command' });
+  if (scope === 'not_a_target') {
+    // "Add milk to the shopping list" names a todo list the catalog holds, and the scope
+    // question still answers that nothing in the home is targeted: read as paperwork rather
+    // than a device, a list is not a target. A device named outright in the sentence is
+    // better evidence than that — the same rescue a failed gate gets, applied to a gate that
+    // passed with the wrong answer. With no device named, the model's reading stands.
+    if (!namedEntity) return forward('nothing in the home is targeted', gates, { category: 'command' });
+    scope = 'single';
+    const gate = gates.find((entry) => entry.question === Q.scope);
+    if (gate) gate.note = `device "${namedEntity.name}" named in the sentence`;
+  }
   // "Upstairs" read as a room - or as the whole house - would act on the wrong set: the
   // sentence named a floor, and Home Assistant takes a floor as one target of its own.
   if ((scope === 'area' || scope === 'whole_house') && namedFloor && !namedRoom) {

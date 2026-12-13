@@ -4,7 +4,7 @@ import test from 'node:test';
 import { catalogFromPrompt, mentionedTargets } from '../src/catalog.js';
 import { defaultConfig, type Config } from '../src/config.js';
 import { extract } from '../src/extract.js';
-import { actionQuestion, buildQuestions, NO_AREA, Q } from '../src/questions.js';
+import { actionQuestion, buildQuestions, NO_AREA, NO_SINGLE_ENTITY, Q } from '../src/questions.js';
 import { route } from '../src/router.js';
 import { inventoryFor } from '../src/toolcall.js';
 import type { Answer, OpenAITool } from '../src/types.js';
@@ -128,4 +128,100 @@ test('"the lights" spoken in a room still means that room', () => {
   assert.equal(result.plan.kind, 'tool');
   if (result.plan.kind !== 'tool') return;
   assert.equal((result.plan.args as Record<string, unknown>).area, 'Living Room');
+});
+
+// ---------------------------------------------------------------------------
+// Lists: a to-do list is a target, whatever the scope question calls it
+// ---------------------------------------------------------------------------
+
+const LIST_HOME = catalogFromPrompt(
+  [
+    '## Kitchen',
+    '- Kitchen Lights (light.kitchen_lights): off',
+    '- Shopping list (todo.shopping_list): 2 items',
+  ].join('\n'),
+);
+
+const LIST_TOOLS: OpenAITool[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'HassListAddItem',
+      description: 'Add an item to a list',
+      parameters: {
+        type: 'object',
+        properties: { name: { type: 'string' }, item: { type: 'string' } },
+        required: ['name', 'item'],
+      },
+    },
+  },
+];
+
+function routeList(utterance: string, answers: Record<string, Answer>) {
+  const extraction = extract(utterance, { entityNames: LIST_HOME.entities.map((entity) => entity.name) });
+  const built = buildQuestions(LIST_HOME, extraction, { maxOptions: 40 });
+  return route({
+    utterance,
+    catalog: LIST_HOME,
+    answers,
+    built,
+    extraction,
+    config: config(),
+    inventory: inventoryFor(LIST_TOOLS),
+  });
+}
+
+/** The answers production gave "Add Toilet Bowl Cleaner to the shopping list." (debug bundle). */
+const LIST_ANSWERS: Record<string, Answer> = {
+  [Q.category]: {
+    type: 'choice',
+    choice: 'command',
+    probabilities: { command: 0.98, query: 0.01, unclear: 0.01 },
+    confidence: 0.98,
+  },
+  [Q.compound]: { type: 'noul', noul: 0.03 },
+  // A shopping list reads as paperwork, not a device, so the model says nothing is targeted —
+  // and the gate passes on that answer. The device the sentence names is better evidence.
+  [Q.scope]: {
+    type: 'choice',
+    choice: 'not_a_target',
+    probabilities: { not_a_target: 0.57, single: 0.39, area: 0.03, whole_house: 0.01 },
+    confidence: 0.57,
+    margin: 0.18,
+  },
+  [Q.targetEntity]: {
+    type: 'choice',
+    choice: NO_SINGLE_ENTITY,
+    probabilities: { [NO_SINGLE_ENTITY]: 0.7, e_shopping_list: 0.3 },
+    confidence: 0.7,
+  },
+  [Q.targetDomain]: {
+    type: 'choice',
+    choice: 'todo',
+    probabilities: { todo: 0.9, light: 0.08, media_player: 0.02 },
+    confidence: 0.9,
+  },
+  [actionQuestion('todo')]: {
+    type: 'choice',
+    choice: 'add_item',
+    probabilities: { add_item: 0.97, complete_item: 0.02, remove_item: 0.01 },
+    confidence: 0.97,
+  },
+};
+
+test('a list named outright is a target even when the scope answer says nothing is', () => {
+  const result = routeList('add toilet bowl cleaner to the shopping list', LIST_ANSWERS);
+  assert.equal(result.plan.kind, 'tool', `expected a call, got ${result.plan.kind}: ${result.reason}`);
+  if (result.plan.kind !== 'tool') return;
+  assert.equal(result.plan.tool, 'HassListAddItem');
+  assert.deepEqual(result.plan.args, { name: 'todo.shopping_list', item: 'toilet bowl cleaner' });
+  assert.equal(result.plan.domain, 'todo');
+  const scopeGate = result.gates.find((gate) => gate.question === Q.scope);
+  assert.match(scopeGate?.note ?? '', /device "Shopping List" named in the sentence/);
+});
+
+test('a sentence that names no device is still the model\'s to answer', () => {
+  const result = routeList('add stamps to my list', LIST_ANSWERS);
+  assert.equal(result.plan.kind, 'forward');
+  assert.match(result.reason, /nothing in the home is targeted/);
 });

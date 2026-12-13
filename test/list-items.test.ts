@@ -138,3 +138,109 @@ test('a request without the list intent invents nothing', async () => {
   const result = await decide('add peanut butter and jam to the shopping list', [TOOLS[1]!]);
   assert.equal(result.route.plan.kind, 'forward', result.route.reason);
 });
+
+// --- what production got wrong -------------------------------------------------
+
+test('an item whose verb was dropped is still the item', () => {
+  assert.equal(extractListItem('face shield to my shopping list'), 'face shield');
+  assert.equal(extractListItem('milk to my shopping list'), 'milk');
+  // A question wears the same shape, and no list action ever reads its words.
+  assert.equal(extractListItem('what is on my shopping list'), undefined);
+});
+
+/** The decision model's answers for "Add Toilet Bowl Cleaner to the shopping list." in production. */
+const LIST_ANSWERS = {
+  compound: { type: 'noul', noul: 0.03 },
+  category: {
+    type: 'choice',
+    choice: 'command',
+    probabilities: { command: 0.98, query: 0.01, unclear: 0.01 },
+    confidence: 0.98,
+  },
+  // A to-do list is paperwork to this reader, so it says nothing in the home is targeted —
+  // and the scope gate passes on that answer, which is what forwarded the sentence.
+  scope: {
+    type: 'choice',
+    choice: 'not_a_target',
+    probabilities: { not_a_target: 0.57, single: 0.39, area: 0.03 },
+    confidence: 0.57,
+    margin: 0.18,
+  },
+  target_entity: {
+    type: 'choice',
+    choice: 'no_single_entity',
+    probabilities: { no_single_entity: 0.7, e_shopping_list: 0.3 },
+    confidence: 0.7,
+  },
+  target_domain: {
+    type: 'choice',
+    choice: 'todo',
+    probabilities: { todo: 0.9, light: 0.08 },
+    confidence: 0.9,
+  },
+  action_todo: {
+    type: 'choice',
+    choice: 'add_item',
+    probabilities: { add_item: 0.97, complete_item: 0.02 },
+    confidence: 0.97,
+  },
+};
+
+/** A decision model that answers LIST_ANSWERS, and an upstream that says it forwarded. */
+async function stubDecision(answers: Record<string, unknown>) {
+  const { createServer } = await import('node:http');
+  const server = createServer((request, response) => {
+    request.resume();
+    response.writeHead(200, { 'content-type': 'application/json' });
+    if ((request.url ?? '').includes('systemone')) {
+      response.end(JSON.stringify({ model: 'jev-test', answers, usage: { input_tokens: 1, output_tokens: 1 } }));
+      return;
+    }
+    response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'I am the model.' } }] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    base: `http://127.0.0.1:${port}/v1`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+test('a list the decision model calls "not a target" is still the list it names', async () => {
+  const stub = await stubDecision(LIST_ANSWERS);
+  try {
+    clearCatalogCache();
+    const active: Config = {
+      ...config(),
+      decision: { ...config().decision, backend: 'systemone', baseUrl: `${stub.base}/systemone`, model: 'jev-test', cache: false },
+      upstream: { ...config().upstream, baseUrl: stub.base, apiKey: '' },
+    };
+    const prompt = PROMPT;
+    const result = await runPipeline(
+      { model: 'test', messages: [{ role: 'user', content: 'add toilet bowl cleaner to the shopping list' }], tools: TOOLS },
+      'add toilet bowl cleaner to the shopping list',
+      prompt,
+      active,
+    );
+    const plan = result.route.plan;
+    assert.equal(plan.kind, 'tool', `${result.route.reason} ${JSON.stringify(result.route.gates)}`);
+    if (plan.kind !== 'tool') return;
+    assert.equal(plan.tool, 'HassListAddItem');
+    assert.deepEqual(plan.args, { name: 'todo.shopping_list', item: 'toilet bowl cleaner' });
+    assert.equal(result.entry.backend, 'systemone', 'the model was asked, and the answer kept');
+
+    // The dropped verb is the same command, and no longer needs the model to say so twice.
+    const dropped = await runPipeline(
+      { model: 'test', messages: [{ role: 'user', content: 'face shield to my shopping list' }], tools: TOOLS },
+      'face shield to my shopping list',
+      prompt,
+      active,
+    );
+    assert.equal(dropped.route.plan.kind, 'tool', dropped.route.reason);
+    if (dropped.route.plan.kind !== 'tool') return;
+    assert.equal(dropped.route.plan.args.item, 'face shield');
+  } finally {
+    await stub.close();
+  }
+});

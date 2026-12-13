@@ -354,6 +354,18 @@ function readCreate(spoken: string, now: Date): CreateArgs | null {
     }
   }
 
+  // "remind me at 9pm to buy travel insurance" — the time named before the title, which is how
+  // the same sentence is said with the time last ("… to buy travel insurance at 9pm"). Only a
+  // clock reading counts, so "remind me at home to check the mail" still falls through.
+  const timeFirst = /^at\s+(.+?)\s+(?:to|that|about)\s+(.+)$/i.exec(after);
+  if (timeFirst?.[1] && timeFirst[2]) {
+    const time = parseClockText(timeFirst[1], now);
+    const title = cleanTitle(timeFirst[2]);
+    if (time && title) {
+      return { args: { title, time }, note: `"${title}" every day at ${time}` };
+    }
+  }
+
   const rest = after.replace(/^(?:to|that|about)\s+/i, '');
 
   // A place, first: "when I get home" is a zone trigger, whatever follows the zone name.

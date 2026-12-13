@@ -242,6 +242,13 @@ than answering half of it:
   really are one thing keep a way out: "add fish and chips as one item to the shopping list" (or
   "… together") goes on the list whole. The same splitting applies to "mark milk and eggs off the
   list" and "remove milk and eggs from the list".
+- **A named list is a target** — the list is in the catalog, so "add toilet bowl cleaner to the
+  shopping list" names a device the same way "turn on the kitchen lights" names a room. A decision
+  model that reads a to-do list as paperwork and answers *nothing in the home is targeted* used to
+  get the sentence forwarded, and a whole extra round trip paid for a call the proxy makes itself.
+  The device named in the sentence now beats that answer. A verb dropped by speech recognition
+  ("face shield to my shopping list") is read as the same command; only a list action ever reads
+  the item, so the looser shape cannot fire on anything else.
 
 Home Assistant executes the calls in order and the follow-up round carries one tool result per call,
 so the spoken reply is assembled from every result.
