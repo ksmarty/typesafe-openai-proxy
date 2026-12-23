@@ -262,3 +262,22 @@ test('a reminder confirmation is spoken, not silenced by the default rules', () 
   assert.equal(ruleFor([{ match: 'ha_reminders__ReminderCreate', mode: 'silent' }], call)?.mode, 'silent');
   assert.equal(ruleFor([{ match: 'ha_reminders.*', mode: 'silent' }], call)?.mode, 'silent');
 });
+
+test('an hour said as a word or with o\'clock is a clock time, not a dropped reminder', async () => {
+  const morning = new Date(2026, 1, 14, 10, 15);
+  assert.equal(parseClockText("6 o'clock pm", morning), '18:00');
+  assert.equal(parseClockText("six thirty pm", morning), '18:30');
+  assert.equal(parseClockText('six in the evening', morning), '18:00');
+  assert.match(parseClockText("6 o'clock", morning) ?? '', /^(06|18):00$/);
+  assert.equal(parseClockText('quarter to seven pm', morning), '18:45');
+  // A duration is not a clock time: "two hours" has no hour of day in it.
+  assert.equal(parseClockText('two hours', morning), null);
+
+  const result = await plan("remind me at 6 o'clock pm to buy milk");
+  assert.equal(result.tool, 'ha_reminders__ReminderCreate');
+  assert.deepEqual(result.args, { title: 'buy milk', time: '18:00' });
+
+  const words = await plan('remind me at six thirty pm to call mom');
+  assert.equal(words.tool, 'ha_reminders__ReminderCreate');
+  assert.deepEqual(words.args, { title: 'call mom', time: '18:30' });
+});

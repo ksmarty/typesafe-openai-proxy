@@ -9,6 +9,7 @@ import { ACTION_VERBS } from './actions.js';
 import { cachedCatalog } from './catalog.js';
 import { ROUTER_MODEL, loadConfig, upstreamApiKey, type Config } from './config.js';
 import { issuedCalls, stats } from './state.js';
+import { coerceToolArguments, offeredToolSchemas, refusalSpeech, type ParamSchema } from './toolargs.js';
 import { spokenToolResult } from './toolsuite.js';
 import type { Catalog, CatalogEntity, OpenAIChatRequest } from './types.js';
 import { fetchWithTimeout, uid } from './util.js';
@@ -163,6 +164,224 @@ const REPLY_LIMIT = 4000;
 /** Enough to parse the response without holding a whole generation in memory. */
 const CAPTURE_LIMIT = 512 * 1024;
 
+interface HeldCall {
+  id: string;
+  name: string;
+  args: string;
+}
+
+/**
+ * Check every tool call in one upstream reply against the offered schemas.
+ *
+ * All of them or none: Home Assistant runs each call in the reply, so a reply carrying
+ * one malformed call is refused whole rather than half-run.
+ */
+function checkCalls(
+  calls: HeldCall[],
+  schemas: Map<string, ParamSchema>,
+): { ok: true; calls: { id: string; name: string; args: string }[] } | { ok: false; reason: string } {
+  const checked: { id: string; name: string; args: string }[] = [];
+  for (const [index, call] of calls.entries()) {
+    const result = coerceToolArguments(call.name, call.args, schemas);
+    if (!result.ok) return { ok: false, reason: `${result.name || 'a tool call'}: ${result.reason}` };
+    checked.push({ id: call.id || `call_${index}`, name: result.name, args: result.arguments });
+  }
+  return { ok: true, calls: checked };
+}
+
+/** A plain JSON completion, checked and rewritten before it is handed on. */
+function rewriteJsonAnswer(
+  raw: string,
+  schemas: Map<string, ParamSchema>,
+): { body: string; answer: ForwardedAnswer } {
+  const answer = parseJsonAnswer(raw);
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return { body: raw, answer };
+  }
+  const choices = Array.isArray(parsed.choices) ? (parsed.choices as Record<string, unknown>[]) : [];
+  const message = choices[0]?.message as Record<string, unknown> | undefined;
+  const rawCalls = Array.isArray(message?.tool_calls) ? (message!.tool_calls as Record<string, unknown>[]) : [];
+  if (!message || !rawCalls.length) return { body: raw, answer };
+
+  const held: HeldCall[] = rawCalls.map((call, index) => {
+    const fn = call?.function as Record<string, unknown> | undefined;
+    return {
+      id: typeof call?.id === 'string' && call.id ? call.id : `call_${index}`,
+      name: typeof fn?.name === 'string' ? fn.name : '',
+      args:
+        typeof fn?.arguments === 'string'
+          ? fn.arguments
+          : fn?.arguments && typeof fn.arguments === 'object'
+            ? JSON.stringify(fn.arguments)
+            : '',
+    };
+  });
+
+  // Nothing offered means nothing to check against: hand the reply over untouched.
+  const checked = checkCalls(held, schemas);
+  if (!checked.ok) {
+    const speech = refusalSpeech(checked.reason);
+    const refused = {
+      ...parsed,
+      choices: [{ index: 0, message: { role: 'assistant', content: speech }, finish_reason: 'stop' }],
+    };
+    return { body: JSON.stringify(refused), answer: { text: clip(speech) } };
+  }
+
+  message.tool_calls = checked.calls.map((call) => ({
+    id: call.id,
+    type: 'function',
+    function: { name: call.name, arguments: call.args },
+  }));
+  const body = JSON.stringify(parsed);
+  return { body, answer: parseJsonAnswer(body) };
+}
+
+/**
+ * A streamed completion, checked on the way past.
+ *
+ * Content deltas are written through the moment they arrive. Tool-call deltas are held
+ * because their arguments only become whole once assembled — and they are checked before
+ * the client can act on them, then written out corrected (or replaced by a refusal).
+ */
+function relaySse(
+  result: ReadableStream<Uint8Array>,
+  response: ServerResponse,
+  options: ChunkOptions,
+  schemas: Map<string, ParamSchema>,
+): Promise<ForwardedAnswer> {
+  return (async () => {
+    const reader = result.getReader();
+    const decoder = new TextDecoder();
+    let raw = '';
+    let buffered = '';
+    let template: Record<string, unknown> | undefined;
+    let finished: string | undefined;
+    const tail: string[] = [];
+    const calls = new Map<number, { id: string; name: string; args: string }>();
+    const emit = (line: string) => response.write(`${line}\n`);
+    const writeEvent = (payload: string) => response.write(`data: ${payload}\n\n`);
+    const wire = (delta: Record<string, unknown>, reason: string | null): string =>
+      JSON.stringify({
+        ...(template ?? { id: options.id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: options.model }),
+        choices: [{ index: 0, delta, finish_reason: reason }],
+      });
+
+    const processLine = (line: string): void => {
+      if (!line.startsWith('data:')) {
+        emit(line);
+        return;
+      }
+      const payload = line.slice(5).trim();
+      if (!payload) {
+        emit(line);
+        return;
+      }
+      if (payload === '[DONE]') return; // re-emitted once, at the end
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(payload) as Record<string, unknown>;
+      } catch {
+        emit(line);
+        return;
+      }
+      template = parsed;
+      const choices = Array.isArray(parsed.choices) ? (parsed.choices as Record<string, unknown>[]) : [];
+      const choice = choices[0];
+      if (!choice) {
+        // Usage and similar side chunks come after the answer; they go out at the end.
+        tail.push(payload);
+        return;
+      }
+      const delta = (choice.delta ?? choice.message) as Record<string, unknown> | undefined;
+      const toolCalls = Array.isArray(delta?.tool_calls) ? (delta!.tool_calls as Record<string, unknown>[]) : [];
+      if (toolCalls.length && delta) {
+        for (const call of toolCalls) {
+          const index = typeof call.index === 'number' ? call.index : calls.size;
+          const current = calls.get(index) ?? { id: '', name: '', args: '' };
+          if (typeof call.id === 'string' && call.id) current.id = call.id;
+          const fn = call.function as Record<string, unknown> | undefined;
+          if (typeof fn?.name === 'string') current.name = fn.name;
+          if (typeof fn?.arguments === 'string') current.args += fn.arguments;
+          calls.set(index, current);
+        }
+        const rest = { ...delta };
+        delete rest.tool_calls;
+        if (!Object.keys(rest).length) return; // the chunk was only tool-call deltas
+        emit(`data: ${JSON.stringify({ ...parsed, choices: [{ ...choice, delta: rest }] })}`);
+        return;
+      }
+      if (choice.finish_reason) {
+        finished = JSON.stringify(parsed);
+        return;
+      }
+      emit(line);
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const text = decoder.decode(value, { stream: true });
+      if (raw.length < CAPTURE_LIMIT) raw += text;
+      buffered += text;
+      let newline = buffered.indexOf('\n');
+      while (newline >= 0) {
+        processLine(buffered.slice(0, newline).replace(/\r$/, ''));
+        buffered = buffered.slice(newline + 1);
+        newline = buffered.indexOf('\n');
+      }
+    }
+    buffered += decoder.decode();
+    if (buffered) processLine(buffered.replace(/\r$/, ''));
+
+    const parsedAnswer = parseSseAnswer(raw.slice(0, CAPTURE_LIMIT));
+    const held: HeldCall[] = [...calls.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([index, call]) => ({ id: call.id || `call_${index}`, name: call.name, args: call.args }));
+
+    if (!held.length) {
+      if (finished) writeEvent(finished);
+      for (const payload of tail) writeEvent(payload);
+      response.write('data: [DONE]\n\n');
+      response.end();
+      return parsedAnswer;
+    }
+
+    const checked = checkCalls(held, schemas);
+    if (!checked.ok) {
+      const speech = refusalSpeech(checked.reason);
+      writeEvent(wire({ content: speech }, 'stop'));
+      for (const payload of tail) writeEvent(payload);
+      response.write('data: [DONE]\n\n');
+      response.end();
+      const text = parsedAnswer.text ? `${parsedAnswer.text} ${speech}` : speech;
+      return { ...(parsedAnswer.model ? { model: parsedAnswer.model } : {}), text: clip(text) };
+    }
+
+    const payload = checked.calls.map((call, index) => ({
+      index,
+      id: call.id,
+      type: 'function',
+      function: { name: call.name, arguments: call.args },
+    }));
+    writeEvent(wire({ tool_calls: payload }, null));
+    writeEvent(finished ?? wire({}, 'tool_calls'));
+    for (const side of tail) writeEvent(side);
+    response.write('data: [DONE]\n\n');
+    response.end();
+
+    const described = callsFrom(checked.calls.map((call) => ({ name: call.name, arguments: call.args })));
+    return {
+      ...(parsedAnswer.text ? { text: parsedAnswer.text } : {}),
+      ...(parsedAnswer.model ? { model: parsedAnswer.model } : {}),
+      ...described,
+    };
+  })();
+}
+
 /** Hand the request, untouched, to the inference server hass_local_openai_llm used to use. */
 export async function forwardUpstream(
   request: OpenAIChatRequest,
@@ -228,29 +447,22 @@ export async function forwardUpstream(
     const contentType =
       upstream.headers.get('content-type') ??
       (request.stream ? 'text/event-stream; charset=utf-8' : 'application/json');
-    response.writeHead(upstream.status, {
-      'content-type': contentType,
-      'cache-control': 'no-store',
-    });
-    const reader = upstream.body.getReader();
-    const captured: Buffer[] = [];
-    let capturedBytes = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      // Tee rather than buffer-then-send: the caller still sees the answer as it arrives.
-      if (capturedBytes < CAPTURE_LIMIT) {
-        const buffer = Buffer.from(value);
-        captured.push(buffer);
-        capturedBytes += buffer.length;
-      }
-      response.write(Buffer.from(value));
-    }
-    response.end();
+    const headers = { 'content-type': contentType, 'cache-control': 'no-store' };
+    const schemas = offeredToolSchemas(rawBody);
 
-    const raw = Buffer.concat(captured).subarray(0, CAPTURE_LIMIT).toString('utf8');
-    const answer = contentType.includes('text/event-stream') ? parseSseAnswer(raw) : parseJsonAnswer(raw);
-    return { ...answer, status: upstream.status };
+    if (contentType.includes('text/event-stream')) {
+      response.writeHead(upstream.status, headers);
+      const answer = await relaySse(upstream.body, response, options, schemas);
+      return { ...answer, status: upstream.status };
+    }
+
+    // A plain JSON completion is read whole so its tool calls can be checked before Home
+    // Assistant receives them; there is no streaming to preserve on this path.
+    const raw = await upstream.text();
+    const rewritten = rewriteJsonAnswer(raw, schemas);
+    response.writeHead(upstream.status, headers);
+    response.end(rewritten.body);
+    return { ...rewritten.answer, status: upstream.status };
   } catch (error) {
     stats.errors += 1;
     const message = error instanceof Error ? error.message : String(error);

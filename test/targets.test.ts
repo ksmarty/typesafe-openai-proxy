@@ -7,7 +7,7 @@ import { extract } from '../src/extract.js';
 import { actionQuestion, buildQuestions, NO_AREA, NO_SINGLE_ENTITY, Q } from '../src/questions.js';
 import { route } from '../src/router.js';
 import { inventoryFor } from '../src/toolcall.js';
-import type { Answer, OpenAITool } from '../src/types.js';
+import type { Answer, Catalog, OpenAITool } from '../src/types.js';
 
 const SLOTS = ['name', 'area', 'floor', 'domain', 'device_class'].reduce<Record<string, unknown>>(
   (all, slot) => ({ ...all, [slot]: { type: 'string' } }),
@@ -41,17 +41,19 @@ function config(): Config {
   };
 }
 
-function routeFor(utterance: string, answers: Record<string, Answer>) {
-  const extraction = extract(utterance, { entityNames: HOME.entities.map((entity) => entity.name) });
-  const built = buildQuestions(HOME, extraction, { maxOptions: 40 });
+function routeFor(utterance: string, answers: Record<string, Answer>, options: { deviceId?: string; catalog?: Catalog } = {}) {
+  const catalog = options.catalog ?? HOME;
+  const extraction = extract(utterance, { entityNames: catalog.entities.map((entity) => entity.name) });
+  const built = buildQuestions(catalog, extraction, { maxOptions: 40 });
   return route({
     utterance,
-    catalog: HOME,
+    catalog,
     answers,
     built,
     extraction,
     config: config(),
     inventory: inventoryFor(TOOLS),
+    deviceId: options.deviceId,
   });
 }
 
@@ -224,4 +226,45 @@ test('a sentence that names no device is still the model\'s to answer', () => {
   const result = routeList('add stamps to my list', LIST_ANSWERS);
   assert.equal(result.plan.kind, 'forward');
   assert.match(result.reason, /nothing in the home is targeted/);
+});
+
+
+// ---------------------------------------------------------------------------
+// "Turn on the lights.": the scope answer was a hair under the line
+// ---------------------------------------------------------------------------
+
+const HERE_ANSWERS: Record<string, Answer> = {
+  [Q.category]: { type: 'choice', choice: 'command', probabilities: { command: 0.97 }, confidence: 0.97 },
+  [Q.compound]: { type: 'noul', noul: 0.04 },
+  // The production trace: area .54, margin .10 — under threshold .55 and minMargin .15.
+  [Q.scope]: { type: 'choice', choice: 'area', probabilities: { area: 0.54, single: 0.44, whole_house: 0.02 }, confidence: 0.54, margin: 0.1 },
+  [Q.hereRelative]: { type: 'noul', noul: 0.92 },
+  [Q.targetDomain]: { type: 'choice', choice: 'light', probabilities: { light: 0.99 }, confidence: 0.99 },
+  [actionQuestion('light')]: { type: 'choice', choice: 'turn_on', probabilities: { turn_on: 0.98 }, confidence: 0.98 },
+};
+
+test('"turn on the lights" a hundredth under the line lands in the speaker\'s room', () => {
+  const result = routeFor('turn on the lights', HERE_ANSWERS);
+  assert.equal(result.plan.kind, 'tool', result.reason);
+  if (result.plan.kind !== 'tool') return;
+  assert.equal((result.plan.args as Record<string, unknown>).area, 'Living Room');
+  const scopeGate = result.gates.find((entry) => entry.question === Q.scope);
+  assert.match(scopeGate?.note ?? '', /here/);
+});
+
+test('the room comes from the satellite that heard it, not from the configured default', () => {
+  // The device registry says this satellite sits in the Kitchen; the config says Living Room.
+  const withDevice: Catalog = { ...HOME, devices: [{ id: 'sat-kitchen', name: 'Kitchen Satellite', areaId: 'area_kitchen' }] };
+  const result = routeFor('turn on the lights', HERE_ANSWERS, { deviceId: 'sat-kitchen', catalog: withDevice });
+  assert.equal(result.plan.kind, 'tool', result.reason);
+  if (result.plan.kind !== 'tool') return;
+  assert.equal((result.plan.args as Record<string, unknown>).area, 'Kitchen');
+});
+
+test('without a "here" signal a scope under the line is still the model\'s to decide', () => {
+  const result = routeFor('turn on the lights', {
+    ...HERE_ANSWERS,
+    [Q.hereRelative]: { type: 'noul', noul: 0.1 },
+  });
+  assert.equal(result.plan.kind, 'forward');
 });

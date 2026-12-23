@@ -15,7 +15,7 @@ import { callService, getCatalog, homeSignature, homeZoneCoordinates } from './c
 import { directStatePlan } from './answer.js';
 import { mediaPlan } from './media.js';
 import { messagingPlan, sendServiceData, spokenConfirm, spokenFailure, spokenSend } from './messaging.js';
-import { musicPlan } from './music.js';
+import { musicPlan, spokenArea } from './music.js';
 import { reminderPlan } from './reminders.js';
 import { timerPlan } from './timers.js';
 import { clockNow, isTimeQuestion, spokenTime } from './clock.js';
@@ -28,7 +28,7 @@ import {
   weatherProvider,
 } from './weather.js';
 import { readSportsQuestion, sportsAnswer, sportsFor } from './sports.js';
-import { looksLikeChatter, looksLikeQuestion } from './chatter.js';
+import { looksLikeAcknowledgement, looksLikeChatter, looksLikeQuestion } from './chatter.js';
 import { cancelPlan } from './cancel.js';
 import { looksLikeRollCall } from './rollcall.js';
 import { judgeAddressee } from './addressee.js';
@@ -83,7 +83,7 @@ import type {
   ToolCall,
   TraceEntry,
 } from './types.js';
-import { sha1, textOf, uid } from './util.js';
+import { round, sha1, textOf, uid } from './util.js';
 
 function languageOf(request: OpenAIChatRequest): string | undefined {
   const candidate = (request as Record<string, unknown>).language;
@@ -872,6 +872,27 @@ export async function runPipeline(
     }
   }
 
+  // "Yeah." "Thank you." "Bye." asks nothing of the house or the world. Forwarded, it buys
+  // a model reply ("Sure! What can I help you with?") nobody asked for and a TTS turn. A
+  // pending confirmation never reaches here — the yes/no handler upstream answers it first.
+  if (
+    active.routing.enabled &&
+    active.listening.enabled &&
+    !looksLikeQuestion(utterance) &&
+    looksLikeAcknowledgement(utterance) &&
+    !pendingConfirmations.get(sessionKey(request, systemPrompt))
+  ) {
+    const reason = `acknowledgement, nothing to act on ("${utterance.trim()}")`;
+    const entry = ignoredEntry(startedAt, utterance, catalog, toolsOffered, catalogMs, reason);
+    noteTrace(entry);
+    stats.requests += 1;
+    stats.ignored += 1;
+    return {
+      route: { plan: { kind: 'ignore', reason, silence: active.speech.silence }, gates: [], reason },
+      entry,
+    };
+  }
+
   // "no you", "ignore that", "thanks" — conversation, not a command. Answering it with a
   // decision call would cost a round trip and could nudge a device; the model server is the
   // right reader for it.
@@ -933,6 +954,9 @@ export async function runPipeline(
    * catalog, thresholds and tool inventory as the sentence as a whole.
    */
   const decideFor = async (text: string) => {
+    // The room a request was spoken in, from the device that heard it — the same room a
+    // "here" command lands in, so the model's `spoken_from_area` and the router agree.
+    const spokenFromArea = spokenArea(catalog, deviceId)?.name ?? active.catalog.defaultArea;
     const questionsStarted = Date.now();
     const extraction = extract(text, { entityNames });
     const built = buildQuestions(catalog, extraction, {
@@ -949,7 +973,7 @@ export async function runPipeline(
             language: languageOf(request),
             model: active.decision.model,
             baseUrl: active.decision.baseUrl,
-            spokenFromArea: active.catalog.defaultArea,
+            spokenFromArea,
             questions: built.questions,
             homeSignature: homeSignature(catalog),
           })
@@ -963,7 +987,7 @@ export async function runPipeline(
             utterance: text,
             catalog,
             questions: built.questions,
-            spokenFromAreaName: active.catalog.defaultArea,
+            spokenFromAreaName: spokenFromArea,
             language: languageOf(request),
             config: active,
             conversation: historyOf(request.messages, active.decision.historyTurns),
@@ -972,7 +996,7 @@ export async function runPipeline(
             utterance: text,
             catalog,
             questions: built.questions,
-            spokenFromAreaName: active.catalog.defaultArea,
+            spokenFromAreaName: spokenFromArea,
             language: languageOf(request),
             config: active,
             built,
@@ -980,6 +1004,7 @@ export async function runPipeline(
     if (!remembered && key) rememberDecision(key, decision);
     const routed = routeRequest({
       utterance: text,
+      deviceId,
       language: languageOf(request),
       catalog,
       answers: decision.answers,
@@ -1080,6 +1105,24 @@ export async function runPipeline(
       catalog,
       readiness.ready ? first.decision.answers : undefined,
     );
+    // How close the addressee read was belongs in the trace on every unresolved turn, not
+    // only on the ones it silenced: the exported trace is what the threshold is tuned from,
+    // and a forwarded remark with no number gives nothing to tune against.
+    if (active.listening.enabled && readiness.ready) {
+      const addressed = noulOf(first.decision.answers, Q.addressed);
+      if (typeof addressed === 'number') {
+        const threshold = round(1 - active.listening.confidence, 3);
+        result.gates.push({
+          question: Q.addressed,
+          probability: round(addressed, 3),
+          threshold,
+          passed: addressed >= threshold,
+          note: verdict.silent
+            ? 'read as not addressed — the turn is silenced'
+            : `the decision model put ${Math.round(addressed * 100)}% on it being addressed to the assistant`,
+        });
+      }
+    }
     if (verdict.silent) {
       const ignored = ignoredEntry(startedAt, utterance, catalog, toolsOffered, catalogMs, verdict.reason, {
         ...(readiness.ready

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { looksLikeChatter, looksLikeQuestion } from '../src/chatter.js';
+import { looksLikeAcknowledgement, looksLikeChatter, looksLikeQuestion } from '../src/chatter.js';
 import type { Catalog } from '../src/types.js';
 
 const catalog: Catalog = {
@@ -77,5 +77,28 @@ test('a question is the decision model\'s to read, not the chatter filter\'s', (
   for (const text of ['thanks', 'never mind', 'ignore that', 'no you', 'okay', 'wait']) {
     assert.equal(looksLikeQuestion(text), false, `"${text}" is an aside`);
     assert.ok(looksLikeChatter(text, catalog), `"${text}" is still conversation`);
+  }
+});
+
+
+test('acknowledgements and sign-offs are read as nothing to act on', () => {
+  for (const text of [
+    'Yeah.',
+    'Oh, yeah.',
+    'Okay.',
+    'Yes',
+    'No',
+    'Thank you.',
+    'Thanks a lot.',
+    "You're welcome.",
+    'Bye.',
+    'Good night.',
+    "We'll see you next time.",
+    'Take care',
+  ]) {
+    assert.equal(looksLikeAcknowledgement(text), true, `"${text}" is an acknowledgement`);
+  }
+  for (const text of ['turn on the lights', 'yeah turn it off', 'thanks, now turn on the kitchen light', 'play Yeah', 'the light', '']) {
+    assert.equal(looksLikeAcknowledgement(text), false, `"${text}" is not a bare acknowledgement`);
   }
 });

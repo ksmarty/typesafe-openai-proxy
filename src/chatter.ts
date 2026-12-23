@@ -14,6 +14,31 @@
 import type { Catalog } from './types.js';
 import { normalise } from './util.js';
 
+/**
+ * Acknowledgements and sign-offs: conversation that answers something and asks for nothing.
+ *
+ * "Yeah." "Thank you." "Bye." — the microphone hears them, the house should not act on them,
+ * and a model asked to answer one replies ("Sure! What can I help you with?") to a person
+ * who was not asking. Read locally so the whole round trip never happens.
+ */
+const ACKNOWLEDGEMENT = new RegExp(
+  '^(?:(?:oh|ah|um+|uh+|well|ok|okay|so|and|but|alright)\\s+)*' +
+    '(?:yeah|yes|yep|yup|no|nope|nah|ok|okay|sure|right|got it|i see|alright|all right|' +
+    'thanks|thank you|thanks a lot|thank you very much|cheers|' +
+    'bye|goodbye|good bye|good night|good morning|good afternoon|' +
+    'see you|see you later|see you soon|see you next time|see ya|' +
+    'we ll see you next time|we will see you next time|take care|' +
+    'you too|same to you|you re welcome|' +
+    'have a good day|have a good night|have a nice day|have a good one)' +
+    '(?:\\s+(?:then|now|again|very much|a lot|everyone|buddy|friend|all|both))?$',
+);
+
+/** Whether the sentence is a bare acknowledgement or sign-off ("Yeah.", "Thanks a lot."). */
+export function looksLikeAcknowledgement(text: string): boolean {
+  const spoken = normalise(text);
+  return spoken !== '' && ACKNOWLEDGEMENT.test(spoken);
+}
+
 /** Openers that are conversation, not an instruction. */
 const CHATTER_OPENER =
   /^(no|nope|nah|yes|yeah|yep|yup|ok|okay|sure|right|hmm+|hm+|um+|uh+|er+|ah+|oh+|ignore|ignored|forget|never ?mind|nevermind|stop|quit|cancel|actually|wait|hold on|thanks|thank you|thx|ta|hello|hi|hey|yo|please|sorry|oops|wrong|not that|nothing|whatever|anyway|lol|haha|maybe|dunno|idk|who|what|why|how come|huh|eh|well|so|you|me|i|do you|can you|are you|did you|is that|was that)\b/;

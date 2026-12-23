@@ -272,3 +272,43 @@ test('persistence can be turned off, and then nothing is written', () => {
   saveDecisionCache();
   assert.equal(existsSync(decisionCachePath()), false);
 });
+
+test('a device turning on or off does not invalidate a cached decision', () => {
+  const base = {
+    utterance: 'turn on the kitchen lights',
+    model: 'jev-test',
+    baseUrl: 'https://example.test/api',
+    homeSignature: 'areas:kitchen|entities:light.kitchen_lights,light.hall_lamp',
+  };
+  const questions = (state: string) => ({
+    target_entity: {
+      type: 'choice' as const,
+      instructions: 'Which device did the speaker mean?',
+      criteria: {
+        e_kitchen: `Kitchen Lights, light, Kitchen, is ${state}`,
+        e_lamp: 'Hall Lamp, light, Hall, is off',
+        e_none: 'None of these, is not a device',
+      },
+    },
+  });
+  const off = decisionKey({ ...base, questions: questions('off') as never });
+  const on = decisionKey({ ...base, questions: questions('on') as never });
+  assert.equal(on, off, 'the live state is not what the sentence meant');
+
+  const renamed = decisionKey({
+    ...base,
+    questions: {
+      target_entity: {
+        type: 'choice' as const,
+        instructions: 'Which device did the speaker mean?',
+        criteria: {
+          e_kitchen: 'Kitchen Lights, light, Kitchen, is off',
+          e_lamp: 'Hall Lamp, light, Hall, is off',
+          e_none: 'None of these, is not a device',
+          e_extra: 'Porch Light, light, Porch, is off',
+        },
+      },
+    } as never,
+  });
+  assert.notEqual(renamed, off, 'a new option in the house is still a different key');
+});

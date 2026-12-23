@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
 import test from 'node:test';
 
 import { judgeAddressee } from '../src/addressee.js';
@@ -213,4 +214,74 @@ test('the silence text is what actually comes back over the wire', async () => {
   const entry = trace[trace.length - 1];
   assert.equal(entry?.route, 'ignore');
   assert.equal(entry?.utterance, 'did you see the game last night');
+});
+
+
+// --- acknowledgements --------------------------------------------------------
+
+test('bare acknowledgements and sign-offs are silenced locally, not forwarded', async () => {
+  for (const text of ['Yeah.', 'Oh, yeah.', 'Thank you.', 'Bye.', "We'll see you next time."]) {
+    const result = await decide(text);
+    assert.equal(result.route.plan.kind, 'ignore', `"${text}": ${JSON.stringify(result.route.plan)}`);
+    assert.match(result.entry.reason, /acknowledgement/);
+    assert.equal(result.entry.route, 'ignore');
+  }
+  // A sentence that uses the same words around a command is still a command, and a
+  // question still goes where questions go.
+  const command = await decide('turn on the kitchen ceiling');
+  assert.equal(command.route.plan.kind, 'tool', JSON.stringify(command.route.plan));
+});
+
+// --- the addressee read in the trace ----------------------------------------
+
+async function answerStub(answers: Record<string, unknown>): Promise<{ url: string; close: () => Promise<void> }> {
+  const server: Server = createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ model: 'jev-test', answers, usage: { input_tokens: 1, output_tokens: 1 } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}/v1/systemone`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+test('a forwarded turn keeps the addressee reading in its trace, not only on refused ones', async () => {
+  const stub = await answerStub({
+    category: {
+      type: 'choice',
+      choice: 'command',
+      probabilities: { command: 0.96, query: 0.02, information: 0.01, cancel: 0.0, unclear: 0.01 },
+      confidence: 0.96,
+    },
+    compound: { type: 'noul', noul: 0.03 },
+    scope: { type: 'choice', choice: 'not_a_target', probabilities: { not_a_target: 0.9 }, confidence: 0.9, margin: 0.8 },
+    addressed: { type: 'noul', noul: 0.92 },
+  });
+  try {
+    const result = await decide('Add toilet bowl cleaner to the shopping list.', {
+      decision: {
+        ...config().decision,
+        backend: 'systemone',
+        baseUrl: stub.url,
+        model: 'jev-test',
+        apiKey: '',
+        cache: false,
+      },
+    });
+    assert.equal(result.route.plan.kind, 'forward', JSON.stringify(result.route.plan));
+    const gate = result.entry.gates.find((entry) => entry.question === Q.addressed);
+    assert.ok(gate, 'the addressee reading is recorded on the forwarded trace');
+    assert.equal(gate?.probability, 0.92);
+    assert.equal(gate?.threshold, 0.25);
+    assert.equal(gate?.passed, true);
+    assert.match(gate?.note ?? '', /92%/);
+  } finally {
+    await stub.close();
+  }
 });

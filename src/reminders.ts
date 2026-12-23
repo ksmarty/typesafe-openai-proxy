@@ -263,26 +263,59 @@ export function parseClockText(text: string, now: Date): string | null {
   if (spoken === 'noon' || spoken === 'midday') return '12:00';
   if (spoken === 'midnight') return '00:00';
 
-  const relative = /^(quarter|half)\s+(past|to)\s+(.+)$/.exec(spoken);
+  // "quarter past seven", "half past 8 in the evening", "five to eight", "twenty past six".
+  // The minute count is any spoken or numeric amount in 1..59; the hour is whatever parseHour
+  // reads, digits or words.
+  const relative = /^(.+?)\s+(past|to)\s+(.+)$/.exec(spoken);
   if (relative?.[1] && relative[2] && relative[3]) {
-    const base = parseHour(relative[3], meridiem, now);
-    if (base === null) return null;
-    const shift = relative[1] === 'quarter' ? 15 : 30;
-    return hhmm(relative[2] === 'past' ? base + shift : base - shift);
+    const amountText =
+      relative[1] === 'quarter' || relative[1] === 'a quarter' ? '15' : relative[1] === 'half' ? '30' : relative[1];
+    const amount = parseAmount(amountText);
+    if (amount !== null && Number.isInteger(amount) && amount >= 1 && amount <= 59) {
+      const base = parseHour(relative[3], meridiem, now);
+      if (base === null) return null;
+      return hhmm(relative[2] === 'past' ? base + amount : base - amount);
+    }
   }
 
   const total = parseHour(spoken, meridiem, now);
   return total === null ? null : hhmm(total);
 }
 
-/** "8", "8:30", "8 pm", "8:30 pm" as minutes past midnight. */
+/**
+ * "8", "8:30", "8 pm", "6 o'clock", "six thirty", "six o'clock pm" as minutes past midnight.
+ *
+ * ASR writes a clock time both ways — digits when it is sure and words when it is not
+ * ("at six o'clock" came through as text, not "6:00") — and a time this does not read is a
+ * reminder the reader forwards. Hour words are 1..12 only: "eight o'clock" is a clock time,
+ * "two hours" is a duration and never reaches here.
+ */
 function parseHour(text: string, meridiem: 'am' | 'pm' | undefined, now: Date): number | null {
-  const match = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/.exec(text.trim());
-  if (!match?.[1]) return null;
-  const hour = Number(match[1]);
-  const minute = match[2] ? Number(match[2]) : 0;
-  const written = (match[3] as 'am' | 'pm' | undefined) ?? meridiem;
-  return resolveMinutes(hour, minute, written, now);
+  let rest = text.trim().toLowerCase().replace(/\s+/g, ' ');
+  let suffix = meridiem;
+  const written = /\s*(am|pm)$/.exec(rest);
+  if (written?.[1]) {
+    suffix = written[1] as 'am' | 'pm';
+    rest = rest.slice(0, written.index).trim();
+  }
+  // "o'clock" is ornament: the hour alone carries the time, and "o clock"/"oclock" are ASR variants.
+  rest = rest.replace(/\s+o'?\s?clock\b.*$/, '').trim();
+
+  const digits = /^(\d{1,2})(?::(\d{2}))?$/.exec(rest);
+  if (digits?.[1]) {
+    const hour = Number(digits[1]);
+    const minute = digits[2] ? Number(digits[2]) : 0;
+    return resolveMinutes(hour, minute, suffix, now);
+  }
+
+  const words = rest.split(' ').filter(Boolean);
+  const hourWord = words[0];
+  const hour = hourWord !== undefined ? NUMBER_WORDS[hourWord] : undefined;
+  if (hour === undefined || hour < 1 || hour > 12) return null;
+  const minuteText = words.slice(1).join(' ');
+  const minute = minuteText ? parseAmount(minuteText) : 0;
+  if (minute === null || !Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+  return resolveMinutes(hour, minute, suffix, now);
 }
 
 /** Strip the scaffolding a title may still carry: "to …", "please", trailing "as done". */

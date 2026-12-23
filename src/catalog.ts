@@ -893,6 +893,15 @@ export async function getCatalog(
   if (wantHa && fresh) return cache!.catalog;
   if (wantHa && inFlight) return inFlight;
 
+  // Past its TTL, a rebuild is started behind the request: Home Assistant answers one
+  // catalog every 30 s whether or not anyone asked, so waiting on it just moves that cost
+  // into every command that arrives at the wrong moment. A question about the home is the
+  // exception — it asks for a shorter TTL and needs the state it reads to be current.
+  if (wantHa && cache && cache.at > 0 && !fresh && options.maxAgeMs === undefined) {
+    if (!inFlight) void buildCatalog(config, prompt);
+    return cache.catalog;
+  }
+
   if (wantHa && cache && cache.at === 0 && !snapshotUsed) {
     snapshotUsed = true;
     void buildCatalog(config, prompt);

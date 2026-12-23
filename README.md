@@ -348,6 +348,13 @@ it is unsure about still goes through the decision model, and a sentence that na
 room always does. The one exception is the sentence that means "end the turn" (see above): that
 reader runs first, so "nevermind" never reaches your model server at all.
 
+A bare acknowledgement or sign-off — "yeah", "okay", "sure", "thank you", "you're welcome",
+"bye", "good night", "see you next time", "take care" — asks nothing of the house or the world, so
+it is not forwarded either. Left to the model it bought a reply ("Sure! What can I help you with?")
+and a spoken turn; now it is ignored locally with an `acknowledgement, nothing to act on` reason. A
+pending confirmation is untouched (its yes/no goes through first), and any sentence carrying a
+command verb, device or question still goes the normal way.
+
 A question is never chatter. "What day is it today", "why is the sky blue", "what is the capital
 of France" open with the same words the filter used to claim, and used to be forwarded with the
 decision model never asked — `backend: "off"` in the trace was the tell. Any sentence that ends
@@ -408,6 +415,20 @@ kitchen lights" resolves to `HassTurnOn {"area": "Kitchen", "domain": "light"}` 
 cannot pick a scope, and "turn off the living room lamp" resolves to that exact entity. Nothing is
 guessed when two devices or rooms fit equally well — the proxy asks instead.
 
+"Turn on the lights." with no room said lands in the room the request came from: the area of
+the device in the Home Assistant device registry that heard it, falling back to
+`catalog.defaultArea` when the device has none. A barely-under scope reading is accepted when the
+model also read the sentence as about *here* (`hereRelative`), rather than costing a model turn.
+
+A reply from the inference server is checked before Home Assistant acts on it. Every forwarded
+tool call is compared with the schema that was offered: a one-element list where a string
+belongs (`domain: ["light"]`), a number where a string belongs (`time: 6`), or a numeric string
+where a number belongs is corrected in place; an unknown parameter, a missing required one, or
+a shape that cannot be fixed is refused whole and spoken as "I couldn't run that: the model's
+tool call was malformed — …" instead of being run by Home Assistant. The same check applies to
+a streamed completion: the tool-call deltas are held, checked, then written out corrected (or
+replaced by the refusal), with content deltas passed through untouched.
+
 ### Is anything reaching the proxy?
 
 Monitor → **Requests received** lists every call that landed on `/v1`, with its status and how long
@@ -428,7 +449,11 @@ Two version markers exist so "am I even running the new build?" is never a guess
 ### Refreshing the catalog
 
 The catalog is cached for `catalog.cacheMs` (30 s by default) so a command does not wait on
-Home Assistant every time. Settings → Home Assistant catalog has a **Refresh catalog** button
+Home Assistant every time. Once it is older than that, a request is answered from the catalog
+that is already in memory while a fresh read runs behind it — stale-while-revalidate, so a
+read that reaches Home Assistant can cost a hundred milliseconds without any spoken turn
+waiting on it. Questions about live state still wait for a fresh read when the cache is older
+than they can use. Settings → Home Assistant catalog has a **Refresh catalog** button
 that drops the cache and re-reads entities, areas and aliases immediately — if the form has
 unsaved edits it saves them first, so a token typed a second ago is the token that gets used.
 The same action is on the Monitor page, and `POST /api/catalog/refresh` does it from a script.
@@ -953,11 +978,14 @@ sentences that manage an existing list.
 **What is converted rather than passed through.** The integration reads a time as `8 pm` or
 `20:00` and a number as a digit or a word, so a phrase it would refuse is turned into one it
 accepts: "half an hour" becomes `30`, "an hour" becomes `60`, "twenty minutes" becomes `20`,
-"noon" becomes `12:00`, "quarter to 9 pm" becomes `20:45`, and a bare "at 8" becomes the next
-eight o'clock on the clock the proxy already keeps for time questions. The split is at the last
-" in " or " at ", so a title keeps its own words: "check in at the hotel at 9 pm" reminds about
-"check in at the hotel", and "email Dr. Chen about the invoice" keeps its capital letters,
-because a title is spoken back in a notification.
+"noon" becomes `12:00`, "quarter to 9 pm" becomes `20:45`, "six thirty pm" becomes `18:30`,
+"6 o'clock" becomes the next `18:00` after it (or `06:00` morning), and a bare "at 8" becomes
+the next eight o'clock on the clock the proxy already keeps for time questions. The time may
+come before or after the task: "remind me at 9pm to buy travel insurance" and "remind me to
+buy travel insurance at 9pm" both create the same reminder. The title is cut at the last
+" in " or " at " (or at " to " after a leading time), so a title keeps its own words: "check in
+at the hotel at 9 pm" reminds about "check in at the hotel", and "email Dr. Chen about the
+invoice" keeps its capital letters, because a title is spoken back in a notification.
 
 **When it is left alone.** A reminder with no time and no place — "remind me to call the
 plumber" — is forwarded, because the integration needs a trigger and your model can ask which

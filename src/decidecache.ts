@@ -105,6 +105,26 @@ export function isQuestion(utterance: string): boolean {
   return /\?\s*$|^(is|are|was|were|do|does|did|what|which|who|where|when|how|any)\b/i.test(utterance);
 }
 
+/**
+ * The question set as the decision depends on it: option text minus live state.
+ *
+ * `describeEntity` writes an option as "Kitchen Lights, light, Kitchen, is on". The state is
+ * there for the model to read, but a light turning on is not a different decision: hashing
+ * it made every entity change invalidate every cached decision, and every light toggling
+ * did. Names, rooms and aliases stay — those are what a sentence means.
+ */
+function stableCriteria(criteria: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!criteria) return criteria;
+  const out: Record<string, string> = {};
+  for (const [option, text] of Object.entries(criteria)) {
+    out[option] = text
+      .split(', ')
+      .filter((part) => !part.startsWith('is '))
+      .join(', ');
+  }
+  return out;
+}
+
 export function decisionKey(input: {
   utterance: string;
   language?: string;
@@ -123,7 +143,12 @@ export function decisionKey(input: {
       input.language ?? '',
       input.spokenFromArea ?? '',
       input.homeSignature,
-      Object.entries(input.questions).map(([key, question]) => [key, question.type, question.instructions, question.criteria]),
+      Object.entries(input.questions).map(([key, question]) => [
+        key,
+        question.type,
+        question.instructions,
+        stableCriteria(question.criteria),
+      ]),
     ]),
   );
 }

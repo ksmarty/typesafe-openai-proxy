@@ -39,7 +39,7 @@ import type { ToolInventory } from './toolcall.js';
 import { INTENTS } from './actions.js';
 import { mentionedTargets, uniqueAreaMention, uniqueEntityMention, uniqueFloorMention } from './catalog.js';
 import type { MentionedTarget } from './catalog.js';
-import { mediaSearchCall, roomSpeaker } from './music.js';
+import { mediaSearchCall, roomSpeaker, spokenArea } from './music.js';
 import { marginOf } from './systemone.js';
 import { round, normalise } from './util.js';
 
@@ -52,6 +52,12 @@ export interface RouteContext {
   extraction: Extraction;
   config: Config;
   inventory: ToolInventory;
+  /**
+   * The Home Assistant device that heard the sentence, when the request named one. Its area
+   * is the room the sentence was spoken in — "turn on the lights" means this room, not the
+   * area the proxy is configured with.
+   */
+  deviceId?: string;
   /**
    * The system prompt this request carried, when there was one. Home Assistant puts the
    * current time in it, which is the clock an answer about the time should be read from.
@@ -509,6 +515,27 @@ function planMulti(ctx: RouteContext, gates: Gate[], mentioned: MentionedTarget[
   };
 }
 
+/**
+ * The room a "here" request lands in: the area the hearing device stands in when the
+ * catalog places it, else the area the proxy is configured with.
+ *
+ * A voice satellite is mostly not exposed as an entity itself, so the device registry is
+ * the difference between "turn on the lights" landing where it was spoken and landing in
+ * whatever room the config happens to name.
+ */
+function hereRoom(
+  catalog: Catalog,
+  config: Config,
+  deviceId: string | undefined,
+): { id: string; name: string } | undefined {
+  const deviceRoom = spokenArea(catalog, deviceId);
+  if (deviceRoom) return { id: deviceRoom.id, name: deviceRoom.name };
+  const spoken = config.catalog.defaultArea;
+  if (!spoken) return undefined;
+  const area = catalog.areas.find((candidate) => candidate.name.toLowerCase() === spoken.toLowerCase());
+  return area ? { id: area.id, name: area.name } : undefined;
+}
+
 function planCommand(ctx: RouteContext, gates: Gate[]): RouteResult {
   const { answers, config, inventory, extraction, built, catalog, utterance } = ctx;
   const t = config.routing.thresholds;
@@ -531,6 +558,15 @@ function planCommand(ctx: RouteContext, gates: Gate[]): RouteResult {
   const mentioned = mentionedTargets(catalog, utterance);
   if (mentioned.length >= 2) return planMulti(ctx, gates, mentioned);
   let scope = scopeAnswer.choice;
+  // "The lights" with no room said is about where the speaker is standing. This is read before
+  // the confidence check because it is the second signal that rescues a scope answer the model
+  // was barely unsure of.
+  const hereRelative = noulOf(answers, Q.hereRelative) ?? 0;
+  // "All the lights" means all of them, so a spoken "everything" outranks "here": without
+  // this, a whole-house reading gets pulled back to the room the speaker is standing in.
+  // "The lights" alone keeps the room reading, which is what people mean by it.
+  const saysEverything = /\b(all|every|everything|whole|entire)\b/.test(normalise(utterance));
+  const wantsHere = hereRelative >= t.noulHereRelative && !(scope === 'whole_house' && saysEverything);
   if (!scopeOk) {
     if (namedEntity) {
       scope = 'single';
@@ -544,6 +580,13 @@ function planCommand(ctx: RouteContext, gates: Gate[]): RouteResult {
       scope = 'floor';
       const gate = gates.find((entry) => entry.question === Q.scope);
       if (gate) gate.note = `floor \"${namedFloor.name}\" named in the sentence`;
+    } else if (scope === 'area' && wantsHere) {
+      // "Turn on the lights." answered area with .54 and margin .10 — a hundredth under the
+      // probability line and five hundredths under the margin. The room reading was the top
+      // choice and the sentence asked for here; refusing to place it in the speaker's own
+      // room sends the most common sentence a voice assistant hears to the model.
+      const gate = gates.find((entry) => entry.question === Q.scope);
+      if (gate) gate.note = 'room reading with "here" — the room the request came from';
     } else {
       return forward('no confident reading of how wide the request is', gates, { category: 'command' });
     }
@@ -578,13 +621,6 @@ function planCommand(ctx: RouteContext, gates: Gate[]): RouteResult {
   }
 
   // Where does the request land?
-  const hereRelative = noulOf(answers, Q.hereRelative) ?? 0;
-  // "All the lights" means all of them, so a spoken "everything" outranks "here": without
-  // this, a whole-house reading gets pulled back to the room the speaker is standing in.
-  // "The lights" alone keeps the room reading, which is what people mean by it.
-  const saysEverything = /\b(all|every|everything|whole|entire)\b/.test(normalise(utterance));
-  const wantsHere = hereRelative >= t.noulHereRelative && !(scope === 'whole_house' && saysEverything);
-
   let targetEntity: CatalogEntity | undefined;
   let targetRoom: { id: string; name: string } | undefined;
   let targetFloor: { name: string } | undefined;
@@ -663,11 +699,7 @@ function planCommand(ctx: RouteContext, gates: Gate[]): RouteResult {
         targetRoom = room;
         reduceHint = true;
       } else if (wantsHere) {
-        const spoken = ctx.config.catalog.defaultArea;
-        if (spoken) {
-          const area = catalog.areas.find((candidate) => candidate.name.toLowerCase() === spoken.toLowerCase());
-          if (area) targetRoom = { id: area.id, name: area.name };
-        }
+        targetRoom = hereRoom(catalog, config, ctx.deviceId);
       }
       if (!targetEntity && !targetRoom) {
         return forward('no confident single target', gates, { category: 'command' });
@@ -679,11 +711,7 @@ function planCommand(ctx: RouteContext, gates: Gate[]): RouteResult {
     if (room && areaGateOk) {
       targetRoom = room;
     } else if (wantsHere) {
-      const spoken = config.catalog.defaultArea;
-      const area = spoken
-        ? catalog.areas.find((candidate) => candidate.name.toLowerCase() === spoken.toLowerCase())
-        : undefined;
-      if (area) targetRoom = { id: area.id, name: area.name };
+      targetRoom = hereRoom(catalog, config, ctx.deviceId);
     }
     if (!targetRoom && namedRoom) {
       targetRoom = { id: namedRoom.id, name: namedRoom.name };
