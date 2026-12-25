@@ -45,7 +45,7 @@ const CHATTER_OPENER =
 
 /** The verbs that make a sentence an instruction, whatever else it contains. */
 const COMMAND_VERBS =
-  'turn|switch|set|dim|brighten|open|close|lock|unlock|play|pause|resume|mute|unmute|increase|decrease|raise|lower|toggle|arm|disarm|activate|run|clean|vacuum|add|complete|remove|put|make|shut|kill|broadcast|restart|reboot|find|search|start';
+  'turn|switch|set|dim|brighten|open|close|lock|unlock|play|pause|resume|mute|unmute|increase|decrease|raise|lower|toggle|arm|disarm|activate|run|clean|vacuum|add|complete|remove|put|make|shut|kill|broadcast|restart|reboot|find|search|start|write|tell|show|give|remind';
 
 const COMMAND_VERB = new RegExp(`\\b(${COMMAND_VERBS})\\b`);
 

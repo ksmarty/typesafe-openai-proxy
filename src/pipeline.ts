@@ -212,7 +212,7 @@ function ignoredEntry(
     utterance,
     route: 'ignore',
     reason,
-    gates: [],
+    gates: extra.gates ?? [],
     backend: 'off',
     catalogSource: catalog.source,
     catalogExposure: catalog.exposure,
@@ -255,7 +255,22 @@ export function addresseeVerdict(
         reason: `not addressed to the assistant (the decision model read it as ${Math.round(notAddressed * 100)}% a remark)`,
       };
     }
-    return { silent: false, reason: 'the decision model read it as addressed to the assistant' };
+    // OR-combined: the model wavered, so let the local reader have its say. Either reader
+    // confident that this is a remark silences the turn; only both wavering forwards it.
+    if (!active.listening.local) {
+      return { silent: false, reason: 'the decision model read it as addressed to the assistant' };
+    }
+    const verdict = judgeAddressee(utterance, catalog);
+    if (verdict.notAddressed >= active.listening.confidence) {
+      return {
+        silent: true,
+        reason: `not addressed to the assistant (the decision model put ${Math.round(notAddressed * 100)}% on a remark; the local reader: ${verdict.reason})`,
+      };
+    }
+    return {
+      silent: false,
+      reason: `the decision model read it as addressed to the assistant and the local reader did not call it a remark (${verdict.reason})`,
+    };
   }
 
   if (!active.listening.local) return { silent: false, reason: 'no model answered and the local reader is off' };
@@ -1098,56 +1113,54 @@ export async function runPipeline(
   // not yet calibrated against the house, and silencing a real command is worse than
   // answering a remark.
   const unresolved = result.plan.kind === 'forward' || result.plan.kind === 'clarify' || result.plan.kind === 'confirm';
-  if (unresolved) {
-    const verdict = addresseeVerdict(
-      active,
-      utterance,
-      catalog,
-      readiness.ready ? first.decision.answers : undefined,
-    );
-    // How close the addressee read was belongs in the trace on every unresolved turn, not
-    // only on the ones it silenced: the exported trace is what the threshold is tuned from,
-    // and a forwarded remark with no number gives nothing to tune against.
-    if (active.listening.enabled && readiness.ready) {
-      const addressed = noulOf(first.decision.answers, Q.addressed);
-      if (typeof addressed === 'number') {
-        const threshold = round(1 - active.listening.confidence, 3);
-        result.gates.push({
-          question: Q.addressed,
-          probability: round(addressed, 3),
-          threshold,
-          passed: addressed >= threshold,
-          note: verdict.silent
+  const verdict = unresolved
+    ? addresseeVerdict(active, utterance, catalog, readiness.ready ? first.decision.answers : undefined)
+    : undefined;
+  // How close the addressee read was belongs in the trace on every decided turn, not only
+  // on the unresolved ones: the exported trace is what the threshold is tuned from, and a
+  // turn with no number gives nothing to tune against.
+  if (active.listening.enabled && readiness.ready) {
+    const addressed = noulOf(first.decision.answers, Q.addressed);
+    if (typeof addressed === 'number') {
+      const threshold = round(1 - active.listening.confidence, 3);
+      result.gates.push({
+        question: Q.addressed,
+        probability: round(addressed, 3),
+        threshold,
+        passed: addressed >= threshold,
+        note: !verdict
+          ? `executed without the addressee gate — the decision model put ${Math.round(addressed * 100)}% on it being addressed to the assistant`
+          : verdict.silent
             ? 'read as not addressed — the turn is silenced'
             : `the decision model put ${Math.round(addressed * 100)}% on it being addressed to the assistant`,
-        });
-      }
-    }
-    if (verdict.silent) {
-      const ignored = ignoredEntry(startedAt, utterance, catalog, toolsOffered, catalogMs, verdict.reason, {
-        ...(readiness.ready
-          ? {
-              decisionMs: decision.latencyMs,
-              backend: decision.backend,
-              model: decision.model,
-              timings: { catalogMs, questionsMs, decideMs: decision.latencyMs },
-              entities: catalog.entities.length,
-              ...(decision.cached ? { decisionCached: true } : {}),
-            }
-          : {}),
       });
-      noteTrace(ignored);
-      stats.requests += 1;
-      stats.ignored += 1;
-      return {
-        route: {
-          plan: { kind: 'ignore', reason: verdict.reason, silence: active.speech.silence },
-          gates: result.gates,
-          reason: verdict.reason,
-        },
-        entry: ignored,
-      };
     }
+  }
+  if (verdict?.silent) {
+    const ignored = ignoredEntry(startedAt, utterance, catalog, toolsOffered, catalogMs, verdict.reason, {
+      gates: [...result.gates],
+      ...(readiness.ready
+        ? {
+            decisionMs: decision.latencyMs,
+            backend: decision.backend,
+            model: decision.model,
+            timings: { catalogMs, questionsMs, decideMs: decision.latencyMs },
+            entities: catalog.entities.length,
+            ...(decision.cached ? { decisionCached: true } : {}),
+          }
+        : {}),
+    });
+    noteTrace(ignored);
+    stats.requests += 1;
+    stats.ignored += 1;
+    return {
+      route: {
+        plan: { kind: 'ignore', reason: verdict.reason, silence: active.speech.silence },
+        gates: result.gates,
+        reason: verdict.reason,
+      },
+      entry: ignored,
+    };
   }
 
   const entry: TraceEntry = {
@@ -1211,6 +1224,9 @@ export async function runPipeline(
       break;
     case 'confirm':
       stats.confirmations += 1;
+      break;
+    case 'ignore':
+      stats.ignored += 1;
       break;
     default:
       break;

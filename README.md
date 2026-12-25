@@ -377,21 +377,33 @@ handed one still answers it — usually by doing something to the house. The pro
 sentence it is about to forward, or to ask a clarifying question about, and answers the ones that
 were not meant for it with the configured silence instead.
 
-Two readers, in order of authority:
+Two readers, combined with OR:
 
 - **The decision model.** `addressed` is one of the questions in the set it already answers, so the
-  judgement costs nothing extra. Its answer decides whenever it was asked.
+  judgement costs nothing extra. When it is confident the sentence is a remark (at least
+  `listening.confidence`), the turn is silenced on its own.
 - **The local pattern reader.** A pass-through install, a backend that is switched off, a model
   that is unreachable: no model was asked at all, so a small pattern reader on the proxy reads the
-  sentence instead. It only ever calls a sentence a remark when it is structurally one — a
-  question aimed at another person, a report about a third party, a plan between people, narration
-  about the room. Anything else is "cannot tell", which forwards as before.
+  sentence instead. When a model answer exists but wavered under the confidence, the local reader
+  gets a second vote: either reader confident that it is a remark silences the turn, and only when
+  both waver is it forwarded. It only ever calls a sentence a remark when it is structurally one —
+  a question aimed at another person, a report about a third party, a plan between people,
+  narration about the room. Anything else is "cannot tell", which forwards as before.
 
-Silencing a real request is worse than answering an overheard remark, so the judgement is
-deliberately one-sided: a command verb anywhere in the sentence, a question, or a device or room
-named outright means "addressed", whatever else the sentence looks like. A turn the fast path
-already resolved into a tool call is never revisited — only a turn that was heading for the model
-server or asking a clarification aloud is.
+Silencing a real request is worse than answering an overheard remark, so the request shapes are
+checked only after the remark shapes: an instruction verb at the front of the sentence (one in
+the middle, as in "the sign said to run it twice", is narration), a question, or a device or room
+named outright means "addressed", whatever else the sentence looks like. A bare "that", "this" or
+"it" with no verb at the front is ambiguous — "close that door" opens with the verb and counts,
+"the sign said to run it twice" does not — so the readers decide together rather than the reader
+guessing. A sentence the decision model calls `unclear` with no command verb and no device or room
+named is an accidental trigger — a fragment of something said to somebody else — and is ignored
+with `unclear, verbs nothing and names nothing in the house` instead of being forwarded.
+
+The addressee reading is recorded in the trace on every decided turn, whether or not it was acted
+on, so the threshold can be tuned against real turns. A turn the fast path already resolved into a
+tool call is never revisited by the judgement — its reading is recorded but does not override the
+plan.
 
 *Settings → Listening* holds the switch, the confidence the judgement has to reach (0.75 by
 default), and the local reader. Turning it off restores the old behaviour exactly: every sentence

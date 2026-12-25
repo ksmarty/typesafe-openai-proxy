@@ -6,8 +6,10 @@
  * people ("we should get that door fixed") came back as a confident attempt at the house.
  *
  * The decision model is the right judge and is asked every time (`Q.addressed`). This
- * module is the fallback for the turns where no model was asked at all: a pass-through
- * install, the backend turned off, a model that is unreachable.
+ * module votes as the fallback for the turns where no model was asked at all: a
+ * pass-through install, the backend turned off, a model that is unreachable. It also gets
+ * a say when the model was asked but wavered under the confidence — the two readers are
+ * OR-combined, so either reading the sentence as a remark silences the turn.
  *
  * Note what it does *not* do: it never treats a short sentence as unaddressed just because
  * it is not a command. "thanks", "yes", "ignore that" are replies to the assistant, and
@@ -40,6 +42,10 @@ export interface AddresseeVerdict {
 const IMPERATIVE =
   /\b(turn|switch|set|dim|brighten|open|close|lock|unlock|play|pause|resume|mute|unmute|increase|decrease|raise|lower|toggle|arm|disarm|activate|run|clean|vacuum|add|complete|remove|put|shut|broadcast|restart|make it|find|search|start|write|tell me|show me|give me|remind)\b/;
 
+/** The imperative only counts when the sentence *opens* with it: "I think we should run it
+ * tomorrow" holds "run" in the middle and is a remark, not an instruction. */
+const LEADING_IMPERATIVE = new RegExp('^' + IMPERATIVE.source);
+
 /** Shapes a question put to the assistant arrives in. */
 const ASSISTANT_QUESTION =
   /\?|^(is|are|was|were|do|does|did|can|could|would|will|should|may|what|which|who|where|when|how|any)\b|\b(please|thank you)\b/;
@@ -62,7 +68,7 @@ const NARRATION = /^(it|there|that|this|he|she|they|someone|somebody|everyone|no
 /** A statement about the other person: "you should have seen it". */
 const SECOND_PERSON_STATEMENT = /^you\b|\babout you\b|\byou know\b/;
 
-function namesSomethingInTheHouse(spoken: string, catalog: Catalog): boolean {
+export function namesSomethingInTheHouse(spoken: string, catalog: Catalog): boolean {
   for (const entity of catalog.entities) {
     // A prompt-parsed name can carry the punctuation that separated it from the id.
     const name = normalise(entity.name).replace(/[^a-z0-9]+$/, '');
@@ -106,13 +112,17 @@ export function judgeAddressee(text: string, catalog: Catalog): AddresseeVerdict
   // From here the shapes a request arrives in. A question that is not a remark is put to
   // somebody in the room, and the assistant is one of them.
   if (aQuestion) return { addressed: true, notAddressed: 0, reason: 'a question' };
-  if (IMPERATIVE.test(spoken)) return { addressed: true, notAddressed: 0, reason: 'an instruction' };
-  // "close that door" is a request even when no device is named: the speaker is pointing at
-  // something in the room.
-  if (/\b(that|this|it)\b/.test(spoken)) {
-    return { addressed: true, notAddressed: 0, reason: 'refers to something present' };
-  }
+  if (LEADING_IMPERATIVE.test(spoken)) return { addressed: true, notAddressed: 0, reason: 'an instruction' };
   if (named) return { addressed: true, notAddressed: 0, reason: 'names something in the house' };
+  // "close that door" points at something present, but it can be just as well a sentence
+  // between two people in the room — unsure, so the readers decide together.
+  if (/\b(that|this|it)\b/.test(spoken)) {
+    return {
+      addressed: null,
+      notAddressed: 0.5,
+      reason: 'refers to something present, but whether it was addressed to the assistant is unclear',
+    };
+  }
 
   if (SECOND_PERSON_STATEMENT.test(spoken)) {
     return { addressed: false, notAddressed: 0.9, reason: 'a remark to somebody in the room, not the assistant' };

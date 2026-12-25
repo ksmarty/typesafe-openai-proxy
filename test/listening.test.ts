@@ -91,17 +91,36 @@ test('an unreadable sentence is left alone rather than silenced', () => {
   assert.equal(verdict.addressed, null);
 });
 
+test('an instruction verb only counts at the front, and a pronoun alone is not a remark', () => {
+  // "run" in the middle of a sentence is narration, not a request aimed at the assistant.
+  const middle = judgeAddressee('the sign said to run it twice', HOME);
+  assert.equal(middle.addressed, null);
+  assert.equal(middle.notAddressed, 0.5);
+  // "close that door" opens with the verb, so it is an instruction even though "that" points
+  // at something only the room can see.
+  assert.equal(judgeAddressee('close that door', HOME).addressed, true);
+  assert.equal(judgeAddressee('is it still on', HOME).addressed, true);
+});
+
 // --- the verdict -----------------------------------------------------------
 
-test('the decision model outranks the local reader', () => {
+test('either reader calling a remark silences the turn; only both wavering forwards it', () => {
   const active = config();
-  const answers: Record<string, Answer> = { [Q.addressed]: { type: 'noul', noul: 0.1 } };
-  const verdict = addresseeVerdict(active, 'turn on the kitchen ceiling', HOME, answers);
-  assert.equal(verdict.silent, true, 'a model answer of 0.1 addressed means "a remark"');
-
+  const remark: Record<string, Answer> = { [Q.addressed]: { type: 'noul', noul: 0.1 } };
   const addressed: Record<string, Answer> = { [Q.addressed]: { type: 'noul', noul: 0.95 } };
-  assert.equal(addresseeVerdict(active, 'we should fix that door', HOME, addressed).silent, false);
+  const wavering: Record<string, Answer> = { [Q.addressed]: { type: 'noul', noul: 0.5 } };
+
+  // A confident model suffices: 0.1 addressed is a remark even on a command.
+  assert.equal(addresseeVerdict(active, 'turn on the kitchen ceiling', HOME, remark).silent, true);
+  // A confident model is not required: the local reader's "a plan between people" silences it.
+  assert.equal(addresseeVerdict(active, 'we should fix that door', HOME, addressed).silent, true);
+  // With neither reader calling it, a forwarded turn stays forwarded.
   assert.equal(addresseeVerdict(active, 'let us watch the game', HOME, addressed).silent, false);
+  // Both wavering on a sentence the local reader reads as a plan: the local reader decides.
+  assert.equal(addresseeVerdict(active, 'we should fix that door', HOME, wavering).silent, true);
+  assert.equal(addresseeVerdict(active, 'did you see the game last night', HOME, wavering).silent, true);
+  // Both wavering on a command: forwarded.
+  assert.equal(addresseeVerdict(active, 'turn on the kitchen ceiling', HOME, wavering).silent, false);
 });
 
 test('switching listening off disables the judgement entirely', () => {
@@ -137,6 +156,21 @@ test('a command is still a command', async () => {
 test('a request the fast path cannot read is still forwarded when it was addressed', async () => {
   const result = await decide('write me a poem about the sea');
   assert.equal(result.route.plan.kind, 'forward', JSON.stringify(result.route.plan));
+});
+
+test('an unclear fragment that names and asks for nothing is silenced instead of forwarded', async () => {
+  const result = await decide('on the table');
+  assert.equal(result.route.plan.kind, 'ignore', JSON.stringify(result.route.plan));
+  assert.match(result.route.plan.kind === 'ignore' ? result.route.plan.reason : '', /unclear/);
+});
+
+test('a decided turn records the addressee reading without letting it override the plan', async () => {
+  const result = await decide('turn on the kitchen ceiling');
+  assert.equal(result.route.plan.kind, 'tool', JSON.stringify(result.route.plan));
+  const gate = result.entry.gates.find((entry) => entry.question === Q.addressed);
+  assert.ok(gate, JSON.stringify(result.entry.gates));
+  assert.equal(gate?.passed, true);
+  assert.match(gate?.note ?? '', /without the addressee gate/);
 });
 
 test('a pass-through install still silences a remark it overheard', async () => {

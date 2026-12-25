@@ -48,7 +48,7 @@ export const STATIC_QUESTIONS: QuestionSet = {
       'Was `request.text` spoken *to* the assistant, or was it overheard? Speech recognition captures whatever was said near the microphone, including remarks between people that were never meant for a device. Judge only whether the assistant is being spoken to. One sentence, one addressee: pick the closest match.',
     criteria: {
       true: 'Spoken to the assistant and expecting it to act or answer: a command, a question about the home, a question it was asked to answer, a follow-up to something it just said (yes, no, thanks, keep going).',
-      false: "A remark between people that the microphone happened to catch: a question aimed at someone in the room, a report about somebody else, a plan between people, narration, thinking out loud, or any sentence with no addressee.",
+      false: "A remark between people that the microphone happened to catch: a question aimed at someone in the room, a report about somebody else, a plan between people, narration, thinking out loud, or any sentence with no addressee. This includes a command or question that was clearly meant for another person or device — someone telling someone else to turn something off, a voice on the TV, a parent instructing a child — even when the words name a device in the home. Judge who the sentence is aimed at, not whether it could be acted on.",
     },
   },
   [Q.category]: {

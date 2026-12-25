@@ -42,6 +42,8 @@ import type { MentionedTarget } from './catalog.js';
 import { mediaSearchCall, roomSpeaker, spokenArea } from './music.js';
 import { marginOf } from './systemone.js';
 import { round, normalise } from './util.js';
+import { hasCommandVerb } from './chatter.js';
+import { namesSomethingInTheHouse } from './addressee.js';
 
 export interface RouteContext {
   utterance: string;
@@ -148,7 +150,7 @@ function isRisky(
 }
 
 export function route(ctx: RouteContext): RouteResult {
-  const { answers, config, inventory, extraction, built, catalog } = ctx;
+  const { answers, config, inventory, extraction, built, catalog, utterance } = ctx;
   const t = config.routing.thresholds;
   const gates: Gate[] = [];
 
@@ -196,6 +198,19 @@ export function route(ctx: RouteContext): RouteResult {
     return forward('informational request', gates, { category: category.choice });
   }
   if (category.choice === 'unclear') {
+    // A fragment with no verb anywhere and nothing in the house named is noise — a
+    // transcriber slip, a TV fragment — not a request worth forwarding. A real terse
+    // command ("lights") names something, so it still goes through.
+    const spoken = normalise(utterance);
+    if (!hasCommandVerb(spoken) && !namesSomethingInTheHouse(spoken, catalog)) {
+      const reason = 'unclear, verbs nothing and names nothing in the house';
+      return {
+        plan: { kind: 'ignore', reason, silence: config.speech.silence },
+        gates,
+        reason,
+        category: category.choice,
+      };
+    }
     return forward('unclear request', gates, { category: category.choice });
   }
   if (category.choice === 'cancel') {
