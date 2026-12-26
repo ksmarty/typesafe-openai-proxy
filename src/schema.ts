@@ -776,6 +776,54 @@ export function settingsGroups(): SettingsGroup[] {
       ],
     },
     {
+      id: 'matrix',
+      title: 'Matrix notifications',
+      description:
+        'Every voice or chat request is posted as its own thread in a Matrix room: the transcription at the root, the action taken and its result as replies. Off until enabled and a room and token resolve.',
+      fields: [
+        {
+          key: 'matrix.enabled',
+          label: 'Post turns to Matrix',
+          type: 'checkbox',
+          help: 'Sending is fire-and-forget: a Matrix outage never delays or fails a voice request.',
+        },
+        {
+          key: 'matrix.homeserver',
+          label: 'Homeserver URL',
+          type: 'text',
+          placeholder: 'http://synapse:8008',
+          help: 'The Client-Server API base as seen from inside this container.',
+        },
+        {
+          key: 'matrix.roomId',
+          label: 'Room id',
+          type: 'text',
+          placeholder: '!roomid:matrix.notato.xyz',
+          help: 'Used together with the access token below. When both are set they win over the channel file and key.',
+        },
+        {
+          key: 'matrix.accessToken',
+          label: 'Bot access token',
+          type: 'password',
+          help: 'Masked wherever configuration is shown. Leave empty to read the token from the channel registry instead.',
+        },
+        {
+          key: 'matrix.channelsFile',
+          label: 'Channel registry file',
+          type: 'text',
+          placeholder: '/notifications/matrix_channels.json',
+          help: 'Path to the shared JSON registry the other Matrix bridges use; the container needs it mounted.',
+        },
+        {
+          key: 'matrix.channelKey',
+          label: 'Channel key',
+          type: 'text',
+          placeholder: 'typesafe-proxy',
+          help: 'The key inside the registry whose room_id and access_token are used when room id and token above are empty.',
+        },
+      ],
+    },
+    {
       id: 'server',
       title: 'Server',
       description: 'The endpoint hass_local_openai_llm points at.',

@@ -1244,6 +1244,26 @@ export async function runPipeline(
  * so a forwarded row can show the reply and the tools the model used instead of only
  * saying that a request went out.
  */
+/** Cap on a tool result kept on a trace; the dashboard and Matrix both cap again. */
+const TOOL_RESULT_LIMIT = 4000;
+
+/**
+ * What Home Assistant returned for the calls this round is answering.
+ *
+ * Kept on the trace so a notification can say what the tool answered, not only what the
+ * proxy decided to speak; capped so a chatty result cannot bloat a trace row.
+ */
+function toolResultOf(toolMessages: OpenAIMessage[]): string | string[] | undefined {
+  const texts: string[] = [];
+  for (const message of toolMessages) {
+    const text = textOf(message.content).trim();
+    if (!text) continue;
+    texts.push(text.length > TOOL_RESULT_LIMIT ? `${text.slice(0, TOOL_RESULT_LIMIT)}…` : text);
+  }
+  if (texts.length === 0) return undefined;
+  return texts.length === 1 ? texts[0] : texts;
+}
+
 function recordForwardedAnswer(id: string | undefined, answer: ForwardedAnswer | undefined): void {
   if (!id || !answer) return;
   const patch: Partial<TraceEntry> = {};
@@ -1290,8 +1310,9 @@ export async function handleChatCompletions(
       const catalog = await getCatalog(active, systemPromptOf(request.messages ?? []));
       const verdict = addresseeVerdict(active, utterance, catalog);
       if (verdict.silent) {
+        const ignoredId = uid('trace');
         rememberTrace({
-          id: uid('trace'),
+          id: ignoredId,
           at: Date.now(),
           utterance,
           route: 'ignore',
@@ -1301,6 +1322,7 @@ export async function handleChatCompletions(
           catalogSource: catalog.source,
           ...(request.model ? { model: request.model } : {}),
         });
+        updateTrace(ignoredId, { said: active.speech.silence });
         stats.requests += 1;
         stats.ignored += 1;
         respondText(
@@ -1357,6 +1379,7 @@ export async function handleChatCompletions(
   }
   const toolMessages = trailingTools;
   const toolMessage = trailingTools[trailingTools.length - 1];
+  const toolResult = toolMessages.length > 0 ? toolResultOf(toolMessages) : undefined;
   if (toolMessage) {
     // Per-call policy first. A rule can silence a lamp, keep a shopping list speaking, or say
     // something of its own — one setting for every intent was too blunt.
@@ -1415,6 +1438,7 @@ export async function handleChatCompletions(
         gates: [],
         backend: 'off',
         ...(owner ? { answersTurn: owner } : {}),
+        ...(toolResult !== undefined ? { toolResult } : {}),
         ...(request.model ? { model: request.model } : {}),
       };
       rememberTrace(forwardedRound);
@@ -1513,6 +1537,7 @@ export async function handleChatCompletions(
         gates: [],
         backend: 'speech',
         ...(owner ? { answersTurn: owner } : {}),
+        ...(toolResult !== undefined ? { toolResult } : {}),
         ...(toolMessages[0]?.tool_call_id ? { tool: toolMessages[0].tool_call_id } : {}),
       };
       rememberTrace(owedEntry);
@@ -1543,6 +1568,7 @@ export async function handleChatCompletions(
       backend: 'speech',
       ...(owner ? { answersTurn: owner } : {}),
       ...(text ? { said: text } : {}),
+      ...(toolResult !== undefined ? { toolResult } : {}),
       ...(toolMessage.tool_call_id ? { tool: toolMessage.tool_call_id } : {}),
     });
     // An empty string still starts a TTS job in some pipelines; a pause marker is silence.
@@ -1578,6 +1604,12 @@ export async function handleChatCompletions(
     } else if (YES.test(utterance)) {
       pendingConfirmations.delete(key);
       const confirmedId = uid('trace');
+      const planTarget =
+        pending.plan.kind === 'send'
+          ? pending.plan.contact
+          : pending.plan.kind === 'tool'
+            ? pending.plan.targets[0]
+            : pending.plan.calls.flatMap((call) => call.targets)[0];
       if (pending.plan.kind === 'send') {
         // The armed question was "Should I text Sarah …?", and there is no tool to emit for it.
         const sending = pending.plan;
@@ -1594,6 +1626,7 @@ export async function handleChatCompletions(
           action: 'send_message',
           ...(sending.contact ? { target: sending.contact } : {}),
           backend: 'confirmation',
+          ...(pending.turnId ? { answersTurn: pending.turnId } : {}),
         });
         await sendMessage(active, options(), sending, response, confirmedId);
         return;
@@ -1608,12 +1641,26 @@ export async function handleChatCompletions(
         ...(pending.plan.kind === 'tool'
           ? { tool: pending.plan.tool, args: pending.plan.args }
           : { calls: pending.plan.calls.map((call) => ({ tool: call.tool, args: call.args })) }),
+        ...(pending.plan.action ? { action: pending.plan.action } : {}),
+        ...(planTarget ? { target: planTarget } : {}),
         gates: [],
         backend: 'confirmation',
+        ...(pending.turnId ? { answersTurn: pending.turnId } : {}),
       });
       return;
     } else if (NO.test(utterance)) {
       pendingConfirmations.delete(key);
+      rememberTrace({
+        id: uid('trace'),
+        at: Date.now(),
+        utterance,
+        route: 'text',
+        reason: `confirmation declined by the speaker (${pending.utterance})`,
+        said: 'Okay, cancelled.',
+        gates: [],
+        backend: 'confirmation',
+        ...(pending.turnId ? { answersTurn: pending.turnId } : {}),
+      });
       respondText(options(), 'Okay, cancelled.', response);
       return;
     } else {
@@ -1677,10 +1724,12 @@ export async function handleChatCompletions(
       return;
     case 'clarify':
     case 'text':
+      updateTrace(result.entry.id, { said: plan.text });
       respondText(options(), plan.text, response);
       return;
     case 'ignore':
       // Heard, judged a remark, answered with the configured silence.
+      updateTrace(result.entry.id, { said: plan.silence });
       respondText(options(), plan.silence, response);
       return;
     case 'confirm':
@@ -1688,7 +1737,9 @@ export async function handleChatCompletions(
         plan: plan.pending,
         utterance,
         expiresAt: Date.now() + active.speech.confirmSeconds * 1000,
+        turnId: result.entry.id,
       });
+      updateTrace(result.entry.id, { said: plan.text });
       respondText(options(), plan.text, response);
       return;
     case 'send':

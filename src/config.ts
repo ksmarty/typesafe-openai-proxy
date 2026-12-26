@@ -468,6 +468,26 @@ export interface Config {
     model: string;
     timeoutMs: number;
   };
+  /**
+   * Outbound Matrix thread notifications: one thread per spoken turn.
+   *
+   * The bot credentials default to reading the shared channel registry (`channelsFile` +
+   * `channelKey`), so the token can live in the root-owned channels file and never in this
+   * container's config; direct `roomId` + `accessToken` win when both are set.
+   */
+  matrix: {
+    enabled: boolean;
+    /** Homeserver base URL, as seen from inside the container. */
+    homeserver: string;
+    /** Direct room id; used together with `accessToken` when both are non-empty. */
+    roomId: string;
+    /** Direct bot access token. Masked wherever config is shown. */
+    accessToken: string;
+    /** Path to the shared channel registry JSON (e.g. `/notifications/matrix_channels.json`). */
+    channelsFile: string;
+    /** Key inside the channel registry (e.g. `typesafe-proxy`). */
+    channelKey: string;
+  };
 }
 
 export const DEFAULT_TEMPLATES: Record<string, SpeechTemplates> = {
@@ -587,6 +607,14 @@ export function defaultConfig(): Config {
     },
     catalog: { haUrl: '', haToken: '', cacheMs: 30000, defaultArea: '', exposedOnly: true },
     upstream: { baseUrl: '', apiKey: '', apiKeyFromDecision: false, model: '', timeoutMs: 120000 },
+    matrix: {
+      enabled: false,
+      homeserver: 'http://synapse:8008',
+      roomId: '',
+      accessToken: '',
+      channelsFile: '',
+      channelKey: '',
+    },
   };
 }
 
@@ -760,6 +788,14 @@ function applyEnv(config: Config): void {
   if (env.GOOGLE_CLIENT_SECRET) config.google.clientSecret = env.GOOGLE_CLIENT_SECRET;
   if (env.GOOGLE_REDIRECT_URI) config.google.redirectUri = env.GOOGLE_REDIRECT_URI;
   if (env.GOOGLE_REFRESH_TOKEN) config.google.refreshToken = env.GOOGLE_REFRESH_TOKEN;
+  if (env.MATRIX_ENABLED !== undefined && env.MATRIX_ENABLED !== '') {
+    config.matrix.enabled = /^(1|true|yes|on)$/i.test(env.MATRIX_ENABLED);
+  }
+  if (env.MATRIX_HOMESERVER) config.matrix.homeserver = env.MATRIX_HOMESERVER;
+  if (env.MATRIX_ROOM_ID) config.matrix.roomId = env.MATRIX_ROOM_ID;
+  if (env.MATRIX_ACCESS_TOKEN) config.matrix.accessToken = env.MATRIX_ACCESS_TOKEN;
+  if (env.MATRIX_CHANNELS_FILE) config.matrix.channelsFile = env.MATRIX_CHANNELS_FILE;
+  if (env.MATRIX_CHANNEL_KEY) config.matrix.channelKey = env.MATRIX_CHANNEL_KEY;
 }
 
 /** The dashboard shows secrets masked; a save that echoes the mask back means "leave it". */
@@ -789,7 +825,8 @@ function isSecretPath(key: string): boolean {
     key.endsWith('.apiKey') ||
     key.endsWith('.haToken') ||
     key.endsWith('.clientSecret') ||
-    key.endsWith('.refreshToken')
+    key.endsWith('.refreshToken') ||
+    key.endsWith('.accessToken')
   );
 }
 

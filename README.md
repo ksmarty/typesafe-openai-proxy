@@ -1416,6 +1416,12 @@ The backend-related variables are worth naming, because there is no default deci
 | `GOOGLE_CLIENT_SECRET` | *(empty)* | that client's secret |
 | `GOOGLE_REDIRECT_URI` | *(empty)* | must match the client exactly; empty uses the address the dashboard is opened at |
 | `GOOGLE_REFRESH_TOKEN` | *(empty)* | filled in by **Connect Google**, not by hand |
+| `MATRIX_ENABLED` | `0` | `1` mirrors each spoken turn into a Matrix room as its own thread (Settings → Matrix) |
+| `MATRIX_HOMESERVER` | `http://synapse:8008` | homeserver base URL as seen from inside the container |
+| `MATRIX_ROOM_ID` | *(empty)* | room id for direct credentials; together with the token it wins over the channel registry |
+| `MATRIX_ACCESS_TOKEN` | *(empty)* | bot access token for direct credentials; masked like every other secret |
+| `MATRIX_CHANNELS_FILE` | *(empty)* | path to the shared channel registry JSON, e.g. `/notifications/matrix_channels.json` |
+| `MATRIX_CHANNEL_KEY` | *(empty)* | channel key inside that file, e.g. `typesafe-proxy` |
 
 ### One key for both servers
 
@@ -1427,6 +1433,40 @@ never has to be copied out of a field the dashboard only shows twelve characters
 
 A key typed into the upstream **API key** field always wins, so the setting can stay on while a
 different provider is used for prose. Nothing changes when the flag is off.
+
+### Matrix notifications
+
+Each spoken turn can be mirrored into a Matrix room as its own thread: one root event with the
+transcription, one threaded reply with what the proxy did, and the follow-up tool-result/speech
+round inside the same thread. Off unless `matrix.enabled` is set (Settings → Matrix); with it off
+the proxy makes no Matrix traffic at all.
+
+Sends are fire-and-forget: a dead or slow homeserver never delays or fails
+`/v1/chat/completions`. A failed send is tried three times with backoff and an 8 s timeout each;
+after a turn's send fails the sender cools down for 30 s and logs the error at most once a minute.
+The mapping from turn id to Matrix root event is kept in `data/matrix-threads.json` (atomic
+write-and-rename, entries pruned after seven days), so a restart or a delayed follow-up still
+lands in the right thread. An action reply that changes (tool intent → result) is edited in place
+up to four times instead of posted again, and identical content is skipped. Tokens, API keys and
+secret-looking values are masked before anything is sent, and fields are capped at 4,000
+characters.
+
+What each route posts as the threaded reply:
+
+- **tool / calls** — the action and target in words, tool name, arguments; then the tool result,
+  the spoken response and any error.
+- **send** — the contact and what was said.
+- **forward** — the model, any tool calls it asked for, its reply, and a non-200 status or error.
+- **clarify / confirm** — the question and the reason.
+- **ignore / refused** — why it was silent, and the error or HTTP status.
+
+Bot credentials come either from `matrix.roomId` + `matrix.accessToken`, or from the shared
+channel registry other bridges already use: `matrix.channelsFile`
+(`/notifications/matrix_channels.json`, mounted read-only) plus `matrix.channelKey`
+(`typesafe-proxy`). Direct room id and token win when both are set. The access token is a
+password field: masked in the dashboard, `/api/config`, `/api/status`, `/api/debug/bundle` and
+logs. No notification is sent for health checks, `/v1/models`, dashboard `/api/*` calls or probe
+requests without an utterance.
 
 ## What this deliberately does not do (yet)
 

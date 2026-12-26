@@ -52,6 +52,7 @@ import {
   trace,
 } from './state.js';
 import { configureHistory, saveHistoryNow } from './history.js';
+import { matrixStatus } from './matrix.js';
 import { breakerState, listModels, resetBreaker, warmDecision } from './systemone.js';
 import { configureDecisionCache, decisionCachePath, decisionCacheSize } from './decidecache.js';
 import { ensureUiBundle } from './ui.js';
@@ -165,10 +166,10 @@ function activeEnvOverrides(): string[] {
 /** Environment variables the proxy honours: names always, values only where they are not secrets. */
 function environment(): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const key of ['PORT', 'HOST', 'DATA_DIR', 'DECISION_BACKEND', 'AUTO_START', 'SYSTEMONE_MODEL', 'UPSTREAM_MODEL', 'PROXY_HOST']) {
+  for (const key of ['PORT', 'HOST', 'DATA_DIR', 'DECISION_BACKEND', 'AUTO_START', 'SYSTEMONE_MODEL', 'UPSTREAM_MODEL', 'PROXY_HOST', 'MATRIX_ENABLED', 'MATRIX_HOMESERVER', 'MATRIX_ROOM_ID', 'MATRIX_CHANNELS_FILE', 'MATRIX_CHANNEL_KEY']) {
     if (process.env[key]) out[key] = process.env[key] as string;
   }
-  for (const key of ['PROXY_API_KEY', 'UPSTREAM_API_KEY', 'SYSTEMONE_API_KEY', 'HA_TOKEN', 'TYPESAFE_PROXY_KEY']) {
+  for (const key of ['PROXY_API_KEY', 'UPSTREAM_API_KEY', 'SYSTEMONE_API_KEY', 'HA_TOKEN', 'TYPESAFE_PROXY_KEY', 'MATRIX_ACCESS_TOKEN']) {
     if (process.env[key]) out[key] = 'set (value withheld)';
   }
   for (const key of ['UPSTREAM_BASE_URL', 'SYSTEMONE_BASE_URL', 'HA_URL']) {
@@ -188,6 +189,7 @@ function statusPayload(): Record<string, unknown> {
     uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
     config: publicConfig(),
     configPath: configPath(),
+    matrix: matrixStatus(active),
     decision: {
       backend: active.decision.backend,
       model: active.decision.model,

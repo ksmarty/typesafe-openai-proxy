@@ -16,3 +16,13 @@ services:
       - "host.docker.internal:host-gateway"
     # If the host directory is owned by another user, uncomment and match your uid:gid:
     # user: "1000:1000"
+    # Matrix notifications (optional): mount the shared channel registry read-only and name the
+    # channel key, or set MATRIX_ROOM_ID + MATRIX_ACCESS_TOKEN directly. Keep MATRIX_ENABLED here
+    # or in data/config.json, so a restart does not lose it.
+    # volumes:
+    #   - /home/user/data/notifications/matrix_channels.json:/notifications/matrix_channels.json:ro
+    # environment:
+    #   MATRIX_ENABLED: "1"
+    #   MATRIX_HOMESERVER: "http://synapse:8008"
+    #   MATRIX_CHANNELS_FILE: "/notifications/matrix_channels.json"
+    #   MATRIX_CHANNEL_KEY: "typesafe-proxy"

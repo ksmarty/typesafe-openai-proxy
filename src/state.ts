@@ -2,6 +2,7 @@
 
 import { loadConfig } from './config.js';
 import { scheduleHistorySave, type HistorySnapshot } from './history.js';
+import { notifyTrace } from './matrix.js';
 import type { Plan, TraceEntry } from './types.js';
 
 export const startedAt = Date.now();
@@ -28,6 +29,8 @@ export interface PendingConfirmation {
   plan: Extract<Plan, { kind: 'tool' } | { kind: 'calls' } | { kind: 'send' }>;
   utterance: string;
   expiresAt: number;
+  /** The trace that asked the question, so the answer stays in its Matrix thread. */
+  turnId?: string;
 }
 
 /** One armed yes/no question per conversation. */
@@ -187,6 +190,7 @@ export function rememberTrace(entry: TraceEntry): void {
   const limit = Math.max(10, loadConfig().routing.traceLimit);
   if (trace.length > limit) trace.length = limit;
   scheduleHistorySave(historySnapshot);
+  notifyTrace(entry, traceAncestors(entry));
 }
 
 /** Fold a late measurement (how long the model server took) into an existing entry. */
@@ -195,6 +199,27 @@ export function updateTrace(id: string, patch: Partial<TraceEntry>): void {
   if (!entry) return;
   Object.assign(entry, patch);
   scheduleHistorySave(historySnapshot);
+  notifyTrace(entry, traceAncestors(entry));
+}
+
+/**
+ * Parent traces named by `answersTurn`, nearest first.
+ *
+ * The Matrix notifier needs the chain to find the thread a follow-up round belongs to; the
+ * snapshots keep the ring free to evict the parent while a notification is still queued.
+ */
+function traceAncestors(entry: TraceEntry): TraceEntry[] {
+  const ancestors: TraceEntry[] = [];
+  const seen = new Set<string>([entry.id]);
+  let nextId = entry.answersTurn;
+  while (nextId && !seen.has(nextId) && ancestors.length < 8) {
+    const found = trace.find((candidate) => candidate.id === nextId);
+    if (!found) break;
+    ancestors.push({ ...found });
+    seen.add(nextId);
+    nextId = found.answersTurn;
+  }
+  return ancestors;
 }
 
 /**
